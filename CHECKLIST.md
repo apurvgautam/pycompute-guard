@@ -21,11 +21,11 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 1 |
-| Active slices | P1-01 package foundation; P1-02 resource/config |
-| Latest verified commit | d1c6f56 |
-| GitHub push status | Verified HTTPS push through 22929fc; SSH account lacks write permission |
-| Baseline | 95739cd (Phase 1) |
-| Latest candidate | Integrated design 4643299 (PASS) |
+| Active slices | P1-03/P1-04 engine/lifecycle |
+| Latest verified commit | c6316ca |
+| GitHub push status | Verified HTTPS push through c6316ca |
+| Baseline | c6f33c9 |
+| Latest candidate | P1-03/04 62be93c1; CLI integrated c6316ca |
 | Next gate | P1-G |
 
 ## Phase 0 — Research and technical design
@@ -47,11 +47,11 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
 | P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | IN_PROGRESS | Foundation PASS L-025, commit 22929fc pushed; 12/12 foundation CI jobs passed; final examples/installation checks pending |
-| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | IN_PROGRESS | Foundation PASS L-031, d1c6f56; live platform/worker-context certification and positive completeness behavior remain pending |
-| P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | PENDING | — |
-| P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | PENDING | — |
+| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | IN_PROGRESS | Foundation PASS L-031, d1c6f56; 12/12 native CI jobs passed at c6f33c9 (https://github.com/apurvgautam/pycompute-guard/actions/runs/47308087053); worker-context, real v1/hybrid and positive completeness pending |
+| P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | ISSUE | L-034 failed; F-031–F-034 fixes assigned to original chat |
+| P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | ISSUE | L-034 failed; F-031–F-034 fixes assigned to original chat |
 | P1-05 | Standalone usage and FastAPI adapter. Verify lifespan composition, 503 mapping, eligible `Retry-After`, disconnects while queued and running, and request body compatibility | PENDING | — |
-| P1-06 | CLI inspection and basic diagnostics. Verify output sources, conservative fallback labels, stable approved JSON, and lack of secret material | PENDING | — |
+| P1-06 | CLI inspection and basic diagnostics. Verify output sources, conservative fallback labels, stable approved JSON, and lack of secret material | COMPLETE | CLI PASS L-032; commit c6316ca; 12/12 CI jobs passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47309363476); integrated regression at P1-G |
 | P1-07 | Single-app benchmark, release artifacts, and docs. Record throughput, outcomes, latency percentiles, CPU, peak memory, queue duration, light endpoint latency, abandoned work, and overhead | PENDING | — |
 | P1-G | Independent verification passes the approved matrix and benchmark gates. Release scope is documented and D-08 is recorded before publication | PENDING | — |
 
@@ -149,6 +149,9 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-029 | 2026-12-04 P1-02 | 95739cd / 23a9f1bd | 01a24059-601e-7420-9124-6413f588f536 (Sol) | p102_resource_review (Sol) | FAIL — F-025–F-028; 16 tests passed; platform verification outstanding |
 | L-030 | 2026-12-04 P1-02 | 95739cd / 21a28a99 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | p102_resource_review_v2 (Sol) | PASS (behavioral foundation); 21 native and 21 Docker tests; strict mypy subsequently FAIL |
 | L-031 | 2026-12-04 P1-02 | 95739cd / 211f4c11 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | p102_type_and_regression_review (Sol) | PASS — strict mypy three targets; 25 integrated tests +27 subtests; 21 Docker tests |
+| L-032 | 2026-12-04 P1-06 | c6f33c9 / 414f0479 | 01a2406d-5606-7002-99c8-3057c4696dac (Sol) | 01a2406f-cd12-7a32-92b0-f56f0a9d084e (Terra) | PASS — 66 tests +27 subtests; strict mypy, wheel entrypoints, independent live CLI checks; 12/12 CI jobs passed |
+| L-033 | 2026-12-04 P1-03/P1-04 | c6f33c9 / 62be93c1 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | 01a24075-ec34-7393-8dfa-ca1374f775c0 (Sol) | BLOCKED — returned without running checks |
+| L-034 | 2026-12-04 P1-03/P1-04 | c6f33c9 / 62be93c1 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_engine_review (Sol) | FAIL — F-031–F-034; 31 tests +27 subtests and strict mypy passed |
 
 ## Parallel work and Git history
 
@@ -163,7 +166,9 @@ The main chat records each independent slice before dispatch and updates its sta
 | P0-06 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | fa23177, shared workspace | docs/design/06-validation-roadmap.md; final P0-G alignment pending | COMPLETE, L-021 | d3ef099 | PUSHED — origin/main 5800bd4 |
 | P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | PUSHED — origin/main 5800bd4 |
 | P1-01 | 01a24059-5fa7-71a3-94f4-b34aac7168a5 (Sol) | 95739cd, work/p1-01-package, /tmp/pycompute-guard-p1-01 | Packaging, CI, license, README, root marker, packaging tests | Foundation verified; full P1-01 pending | 22929fc | PUSHED |
-| P1-02 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | 95739cd, work/p1-02-resources, /tmp/pycompute-guard-p1-02 | Config, errors, resources/platform modules, relevant unit tests | Foundation PASS L-031; full P1-02 pending | d1c6f56 | Pending push |
+| P1-02 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | 95739cd, work/p1-02-resources, /tmp/pycompute-guard-p1-02 | Config, errors, resources/platform modules, relevant unit tests | Foundation PASS L-031; full P1-02 pending | d1c6f56 | PUSHED |
+| P1-03/P1-04 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | c6f33c9, work/p1-03-engine, /tmp/pycompute-guard-p1-03 | Engine, lifecycle, root exports, worker context and related tests | ISSUE; fixes in progress | — | Pending verification |
+| P1-06 | 01a2406d-5606-7002-99c8-3057c4696dac (Sol) | c6f33c9, work/p1-06-cli, /tmp/pycompute-guard-p1-06 | CLI/module entry, console script, CLI tests | COMPLETE L-032; 12/12 CI jobs passed | c6316ca | PUSHED |
 
 ## New findings and requirements
 
@@ -201,3 +206,7 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-028 | Defect, P1-02 | Validate membership/topology and ancestry; describe incomplete live discovery support boundary | Original implementation chat, medium | COMPLETE | L-031; d1c6f56 (foundation) |
 | F-029 | Defect, P1-02 | Strict mypy integration fails; type all resource modules/platform helpers and preserve typed contracts without weakening configuration | Original implementation chat, high | COMPLETE | L-031; d1c6f56 (foundation) |
 | F-030 | Certification, P1-02/P1-04 | Verify worker-context inheritance before user execution and establish positive live resource completeness where reliable; otherwise explicitly document supported one-worker fallback and certify matrix | Resource/engine implementation chats, high | PENDING | L-031 |
+| F-031 | Defect, P1-03/P1-04 | Startup failure teardown must continue through cancellation of context entry | Original engine chat, high | IN_PROGRESS | L-034 |
+| F-032 | Defect, P1-03/P1-04 | Startup/runtime worker/launcher mismatch reports must invalidate budget and preserve provenance/slot accounting | Original engine chat, medium | IN_PROGRESS | L-034 |
+| F-033 | Defect, P1-03/P1-04 | Lane-constructor failure must sanitize error and leave valid state with safe close | Original engine chat, medium | IN_PROGRESS | L-034 |
+| F-034 | Defect, P1-03/P1-04 | Honor queue/response deadline precedence on graceful close; add deterministic positive/exact expiry, promotion, completion and startup tests | Original engine chat, medium | IN_PROGRESS | L-034 |

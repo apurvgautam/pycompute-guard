@@ -2,8 +2,8 @@
 
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
-inspection CLI are implemented; this is development software, not a public
-release. The optional FastAPI adapter is not yet available.
+inspection CLI are implemented, along with an optional FastAPI adapter. This is
+development software, not a public release.
 
 ## Standalone usage
 
@@ -33,6 +33,20 @@ the application's producer too: the guard cannot bound arbitrary numbers of
 coroutines created before admission. See the [execution design](docs/design/03-execution.md)
 for lifecycle and serialization details.
 
+## FastAPI usage
+
+From a checkout, install the FastAPI extra and an example server, then start
+one Uvicorn worker per resource budget:
+
+```sh
+python -m pip install '.[fastapi]' uvicorn
+python -m uvicorn examples.fastapi_app:app --workers 1
+```
+
+Each server worker creates its own guard and budget. See the
+[FastAPI guide](docs/fastapi.md) for lifecycle setup, request handling and the
+example endpoints.
+
 ## Resource inspection
 
 ```sh
@@ -59,7 +73,7 @@ python -m build
 ```
 
 The base distribution has no third-party runtime dependencies. The `fastapi`
-extra installs FastAPI but does not yet provide a guard adapter. Packaging tests
+extra installs the adapter dependency. Packaging tests
 build and install a wheel in clean environments outside the source tree; build
 and extra installation may require network access. The CI target matrix is
 standard-GIL CPython 3.11–3.14 on Linux x86-64, macOS arm64 and Windows x86-64;

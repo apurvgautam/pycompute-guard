@@ -20,13 +20,13 @@ During work, update the status and add an evidence or finding reference to the r
 
 | Field | Value |
 | --- | --- |
-| Current phase | Phase 0 |
-| Active slices | None — awaiting D-01/D-02/D-03 |
+| Current phase | Phase 1 |
+| Active slices | None — Phase 1 ready |
 | Latest verified commit | 4643299 |
-| GitHub push status | BLOCKED — no remote; Git author identity also needs configuration |
+| GitHub push status | Confirmed SSH remote; Phase 0 history present on origin/main through 5800bd4 |
 | Baseline | b0aacce |
 | Latest candidate | Integrated design 4643299 (PASS) |
-| Next gate | P0-G |
+| Next gate | P1-G |
 
 ## Phase 0 — Research and technical design
 
@@ -40,7 +40,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | P0-04 | Coordinator, resource accounting, scheduling, threat model, and failure/recovery design. Deliverables 7, 8, 12 | COMPLETE | L-013; commit 2ad7d54; docs/design/04-coordinator.md |
 | P0-05 | Python API, CLI, and minimal repository structure. Deliverables 14, 15, 16 | COMPLETE | L-024; commit 4643299; docs/design/05-api.md |
 | P0-06 | Roadmap, test and benchmark strategy, measurable phase criteria, and approval decisions. Deliverables 17, 18, 19, 20 | COMPLETE | L-021; commit d3ef099; docs/design/06-validation-roadmap.md |
-| P0-G | Independent design review covers all 20 deliverables. D-01 through D-03 recorded and Phase 1 criteria approved | BLOCKED | Technical design PASS L-024, 20/20 deliverables. Awaiting user D-01/D-02/D-03 approval |
+| P0-G | Independent design review covers all 20 deliverables. D-01 through D-03 recorded and Phase 1 criteria approved | COMPLETE | Technical design PASS L-024; user authorized Phase 1 on 2026-12-04, D-01/D-02/D-03 recorded |
 
 ## Phase 1 — Standalone MVP
 
@@ -103,9 +103,9 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | Decision | Status | Approval record or issue |
 | --- | --- | --- |
-| D-01 | PENDING | — |
-| D-02 | PENDING | — |
-| D-03 | PENDING | — |
+| D-01 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299 |
+| D-02 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299 |
+| D-03 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299 |
 | D-04 | PENDING | — |
 | D-05 | PENDING | — |
 | D-06 | PENDING | — |
@@ -149,12 +149,12 @@ The main chat records each independent slice before dispatch and updates its sta
 
 | Slice IDs | Chat or agent and model | Baseline, branch/worktree | Exclusive write scope and prerequisites | Status and verification | Commit hash | Push status |
 | --- | --- | --- | --- | --- | --- | --- |
-| P0-01 | 01a2403a-78c7-7cc2-8632-c2b44879c58e (Sol) | b0aacce, shared workspace | docs/design/01-ecosystem.md | COMPLETE, L-006 | f5b5e6a | BLOCKED — no remote |
-| P0-02 | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | b0aacce, shared workspace | docs/design/02-resources.md | COMPLETE, L-011 | 3217b0a | BLOCKED — no remote |
-| P0-03 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | b0aacce, shared workspace | docs/design/03-execution.md | COMPLETE, L-009 | fa23177 | BLOCKED — no remote |
-| P0-04 | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | fa23177, shared workspace | docs/design/04-coordinator.md; P0-01/P0-03 complete | COMPLETE, L-013 | 2ad7d54 | BLOCKED — no remote |
-| P0-06 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | fa23177, shared workspace | docs/design/06-validation-roadmap.md; final P0-G alignment pending | COMPLETE, L-021 | d3ef099 | BLOCKED — no remote |
-| P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | BLOCKED — no remote |
+| P0-01 | 01a2403a-78c7-7cc2-8632-c2b44879c58e (Sol) | b0aacce, shared workspace | docs/design/01-ecosystem.md | COMPLETE, L-006 | f5b5e6a | PUSHED — origin/main 5800bd4 |
+| P0-02 | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | b0aacce, shared workspace | docs/design/02-resources.md | COMPLETE, L-011 | 3217b0a | PUSHED — origin/main 5800bd4 |
+| P0-03 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | b0aacce, shared workspace | docs/design/03-execution.md | COMPLETE, L-009 | fa23177 | PUSHED — origin/main 5800bd4 |
+| P0-04 | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | fa23177, shared workspace | docs/design/04-coordinator.md; P0-01/P0-03 complete | COMPLETE, L-013 | 2ad7d54 | PUSHED — origin/main 5800bd4 |
+| P0-06 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | fa23177, shared workspace | docs/design/06-validation-roadmap.md; final P0-G alignment pending | COMPLETE, L-021 | d3ef099 | PUSHED — origin/main 5800bd4 |
+| P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | PUSHED — origin/main 5800bd4 |
 
 ## New findings and requirements
 

@@ -21,11 +21,11 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 0 |
-| Active slices | None |
-| Latest verified commit | None |
-| GitHub push status | Pending repository setup |
-| Baseline | Unrecorded |
-| Latest candidate | None |
+| Active slices | None — awaiting D-01/D-02/D-03 |
+| Latest verified commit | 4643299 |
+| GitHub push status | BLOCKED — no remote; Git author identity also needs configuration |
+| Baseline | b0aacce |
+| Latest candidate | Integrated design 4643299 (PASS) |
 | Next gate | P0-G |
 
 ## Phase 0 — Research and technical design
@@ -34,13 +34,13 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
-| P0-01 | Dated name availability, primary-source competitor and dependency comparison, and substantiated differentiation. Deliverables 2, 3, 4, 13 | PENDING | — |
-| P0-02 | Technical feasibility, platform matrix, resource detection and fallback rules, Docker and native strategy. Deliverables 1, 10, 11 | PENDING | — |
-| P0-03 | Architecture, standalone design, task state model, cancellation, lifespan, and timeout contracts. Deliverables 5, 6, 9 | PENDING | — |
-| P0-04 | Coordinator, resource accounting, scheduling, threat model, and failure/recovery design. Deliverables 7, 8, 12 | PENDING | — |
-| P0-05 | Python API, CLI, and minimal repository structure. Deliverables 14, 15, 16 | PENDING | — |
-| P0-06 | Roadmap, test and benchmark strategy, measurable phase criteria, and approval decisions. Deliverables 17, 18, 19, 20 | PENDING | — |
-| P0-G | Independent design review covers all 20 deliverables. D-01 through D-03 recorded and Phase 1 criteria approved | PENDING | — |
+| P0-01 | Dated name availability, primary-source competitor and dependency comparison, and substantiated differentiation. Deliverables 2, 3, 4, 13 | COMPLETE | L-006; commit f5b5e6a; docs/design/01-ecosystem.md |
+| P0-02 | Technical feasibility, platform matrix, resource detection and fallback rules, Docker and native strategy. Deliverables 1, 10, 11 | COMPLETE | L-011; commit 3217b0a; docs/design/02-resources.md |
+| P0-03 | Architecture, standalone design, task state model, cancellation, lifespan, and timeout contracts. Deliverables 5, 6, 9 | COMPLETE | L-009; commit fa23177; docs/design/03-execution.md |
+| P0-04 | Coordinator, resource accounting, scheduling, threat model, and failure/recovery design. Deliverables 7, 8, 12 | COMPLETE | L-013; commit 2ad7d54; docs/design/04-coordinator.md |
+| P0-05 | Python API, CLI, and minimal repository structure. Deliverables 14, 15, 16 | COMPLETE | L-024; commit 4643299; docs/design/05-api.md |
+| P0-06 | Roadmap, test and benchmark strategy, measurable phase criteria, and approval decisions. Deliverables 17, 18, 19, 20 | COMPLETE | L-021; commit d3ef099; docs/design/06-validation-roadmap.md |
+| P0-G | Independent design review covers all 20 deliverables. D-01 through D-03 recorded and Phase 1 criteria approved | BLOCKED | Technical design PASS L-024, 20/20 deliverables. Awaiting user D-01/D-02/D-03 approval |
 
 ## Phase 1 — Standalone MVP
 
@@ -118,7 +118,30 @@ Append one row for each candidate and verification attempt. Evidence can live in
 
 | Log ID | Date and slice IDs | Baseline and candidate | Implementation chat and model | Verification chat and model | Verdict and evidence |
 | --- | --- | --- | --- | --- | --- |
-| — | — | — | — | — | — |
+| L-001 | 2026-12-04 P0-02 | b0aacce / b048239e | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | 01a2403d-08bd-7371-bee4-9b933b391e4c (Sol) | BLOCKED — returned without executing checks |
+| L-002 | 2026-12-04 P0-03 | b0aacce / 0f148c4b | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | 01a2403d-70ab-7a90-9066-978fc6414d52 (Sol) | FAIL — F-001, F-002 |
+| L-003 | 2026-12-04 P0-01 | b0aacce / 73f2ef77 | 01a2403a-78c7-7cc2-8632-c2b44879c58e (Sol) | 01a2403d-c000-78e1-9436-fea7b10882b8 (Sol) | PASS — F-005 improvements recorded |
+| L-004 | 2026-12-04 P0-02 | b0aacce / b048239e | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | 01a2403e-264e-7760-8ee6-ca03fe915aea (Sol) | FAIL — F-003, F-004 |
+| L-005 | 2026-12-04 P0-03 | b0aacce / f34e7af0 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | 01a2403f-d7d6-7521-ac5d-cbd5193dae1e (Sol) | BLOCKED — returned without executing checks |
+| L-006 | 2026-12-04 P0-01 | b0aacce / e40db940 | 01a2403a-78c7-7cc2-8632-c2b44879c58e (Sol) | 01a24040-2a6f-72c2-b58d-bb7922b6ef8f (Sol) | PASS — hash and all requirements independently verified |
+| L-007 | 2026-12-04 P0-02 | b0aacce / 034f4aad | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | 01a24040-74bc-7133-8860-c0107ee4d315 (Sol) | FAIL — F-004 kernel duration bounds and sched_ext |
+| L-008 | 2026-12-04 P0-03 | b0aacce / f34e7af0 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | 01a24040-d091-7932-8c1d-af37ebc3238e (Sol) | BLOCKED — no design verdict |
+| L-009 | 2026-12-04 P0-03 | b0aacce / f34e7af0 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | 01a24041-2390-7721-aa1d-56f29f200401 (Sol) | PASS — F-001/F-002 resolved, candidate hash verified |
+| L-010 | 2026-12-04 P0-02 | b0aacce / c8d58a2b | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | 01a24042-cc3c-73f2-826e-b7655e4da886 (Sol) | FAIL — F-004 finite quota bounds |
+| L-011 | 2026-12-04 P0-02 | b0aacce / 4505763e | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | 01a24044-989a-70c3-8ab6-21f82b6a4457 (Sol) | PASS — F-003/F-004 resolved; hash verified |
+| L-012 | 2026-12-04 P0-04 | fa23177 / f106acf8 | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | 01a24045-bc55-7d32-a0cf-11062b181aaf (Sol) | FAIL — F-006–F-008 |
+| L-013 | 2026-12-04 P0-04 | fa23177 / 2551b80e | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | 01a24047-2b5f-7d11-83e1-778c1488b18f (Sol) | PASS — F-006/F-007/F-008 resolved |
+| L-014 | 2026-12-04 P0-06 | fa23177 / e5226924 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a24047-7c95-7810-b4c5-e737154cafcf (Sol) | FAIL — F-009–F-012 |
+| L-015 | 2026-12-04 P0-05 | 3217b0a / 90cce2b0 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 01a24049-bc5d-79e1-85a0-c14a1d2130e9 (Sol) | FAIL — F-013–F-017 |
+| L-016 | 2026-12-04 P0-06 | fa23177 / f8c0f3d4 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a2404a-0b3e-7b70-8568-b75d4e7e889b (Sol) | BLOCKED — no methodology verdict |
+| L-017 | 2026-12-04 P0-06 | fa23177 / f8c0f3d4 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a2404a-60bf-7740-bbc2-a151aab20e5b (Sol) | FAIL — F-012 remaining C11 and fairness alignment |
+| L-018 | 2026-12-04 P0-06 | fa23177 / 4c76d1e6 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a2404b-cc04-7d01-8b4d-f01b48f738d5 (Sol) | FAIL — F-012 grant latency |
+| L-019 | 2026-12-04 P0-05 | 3217b0a / a6aaa7dd | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 01a2404c-35a4-75d0-a9f5-e399f62d511c (Sol) | FAIL — F-013/F-016/F-017 |
+| L-020 | 2026-12-04 P0-06 | fa23177 / 5d10d86e | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a2404d-0516-75c2-b5b1-7196d1055e97 (Sol) | FAIL — F-012 narrow timing gap |
+| L-021 | 2026-12-04 P0-06 | fa23177 / f7b4a499 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | 01a2404e-3666-7262-b950-5b18ed48cff0 (Sol) | PASS — F-009 through F-012 resolved |
+| L-022 | 2026-12-04 P0-05 | 3217b0a / f98620b4 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 01a2404e-8630-7fe0-848f-1a6a726c842a (Sol) | PASS — F-013 through F-017 resolved |
+| L-023 | 2026-12-04 P0-G | 6de7fe0 integrated design | All six slice implementation chats above | 01a2404f-9a1e-7c43-9208-b17598022dd3 (Sol) | FAIL — F-018 cross-design timeout contract |
+| L-024 | 2026-12-04 P0-05/P0-G | 6de7fe0 + 42e6a61c | P0-05 original chat and all other accepted slices | 01a24051-7ac6-7e73-a185-65383b5050ca (Sol) | PASS — F-018 resolved, all 20 deliverables, integrated design verified |
 
 ## Parallel work and Git history
 
@@ -126,7 +149,12 @@ The main chat records each independent slice before dispatch and updates its sta
 
 | Slice IDs | Chat or agent and model | Baseline, branch/worktree | Exclusive write scope and prerequisites | Status and verification | Commit hash | Push status |
 | --- | --- | --- | --- | --- | --- | --- |
-| — | — | — | — | — | — | — |
+| P0-01 | 01a2403a-78c7-7cc2-8632-c2b44879c58e (Sol) | b0aacce, shared workspace | docs/design/01-ecosystem.md | COMPLETE, L-006 | f5b5e6a | BLOCKED — no remote |
+| P0-02 | 01a2403a-793c-7660-841c-6b14cb9210c6 (Sol) | b0aacce, shared workspace | docs/design/02-resources.md | COMPLETE, L-011 | 3217b0a | BLOCKED — no remote |
+| P0-03 | 01a2403a-79a7-7542-b3a2-e59bdfc47c81 (Sol) | b0aacce, shared workspace | docs/design/03-execution.md | COMPLETE, L-009 | fa23177 | BLOCKED — no remote |
+| P0-04 | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | fa23177, shared workspace | docs/design/04-coordinator.md; P0-01/P0-03 complete | COMPLETE, L-013 | 2ad7d54 | BLOCKED — no remote |
+| P0-06 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | fa23177, shared workspace | docs/design/06-validation-roadmap.md; final P0-G alignment pending | COMPLETE, L-021 | d3ef099 | BLOCKED — no remote |
+| P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | BLOCKED — no remote |
 
 ## New findings and requirements
 
@@ -134,4 +162,22 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 
 | ID | Type and affected phase or item | Finding and acceptance check | Owner and priority | Status | Verification or decision |
 | --- | --- | --- | --- | --- | --- |
-| — | — | — | — | — | — |
+| F-001 | Defect, P0-03/P1-03/P1-04 | Successful backend cancellation may leave queued payload retained; demonstrate slots bound internal entries under repeated cancels | Original implementation chat, high | COMPLETE | L-009; fa23177 |
+| F-002 | Defect, P0-03/P1-04/P1-05 | Disconnect observation versus scheduler abandonment race; define linearization and deterministic gap test | Original implementation chat, medium | COMPLETE | L-009; fa23177 |
+| F-003 | Defect, P0-02/P1-02 | Match CPU cgroups and affinity to worker-launch thread, preserve memory domain, handle or report unsupported threaded hierarchies and test inheritance | Original implementation chat, high | COMPLETE | L-011; 3217b0a |
+| F-004 | Design clarification, P0-02/P1-02 | Validate unlimited quota periods, partial Windows masks, high-CPU cap fixture and fair-scheduled quota semantics | Original implementation chat, medium | COMPLETE | L-011; 3217b0a |
+| F-005 | Documentation, P0-01 | Improve competitor detail for BudgetPool, aioresilience, fastapi-balancer and Dask distributed | Original implementation chat, low | COMPLETE | L-006; f5b5e6a |
+| F-006 | Defect, P0-04/P2-01/P2-04 | Require durable SQLite rollback config and verify effective settings | Original implementation chat, high | COMPLETE | L-013; 2ad7d54 |
+| F-007 | Defect, P0-04/P2-03 | Zero-wait local and global admission must reject when no immediate claim | Original implementation chat, medium | COMPLETE | L-013; 2ad7d54 |
+| F-008 | Defect, P0-04/P2-02/P2-04 | Reconcile unseen uncommitted sequence via retry or durable cancel; distinguish ledger inconsistency | Original implementation chat, medium | COMPLETE | L-013; 2ad7d54 |
+| F-009 | Defect, P0-06/P2-06 | Shared benchmark mode 6 local slot settings violate effective quota validation; align settings and comparators | Original implementation chat, high | COMPLETE | L-021; d3ef099 |
+| F-010 | Design, P0-06 | Calibrate offered rate per workload/environment; map each metric gate to exact lane | Original implementation chat, medium | COMPLETE | L-021; d3ef099 |
+| F-011 | Design, P0-06 | Separate healthy success, intentional abandonment, overload and recovery | Original implementation chat, medium | COMPLETE | L-021; d3ef099 |
+| F-012 | Alignment, P0-06 | Align accepted P0-02 and P0-04; C01–C12 and distinct reconcile vs post-proof grant times | Original implementation chat, medium | COMPLETE | L-021; d3ef099 |
+| F-013 | Design, P0-05 | Shared queue timeout and zero-wait remote handshake, capacity/uncertainty errors | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
+| F-014 | Design, P0-05 | Reserve basic project CLI in Phase 2; advanced metrics Phase 4 | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
+| F-015 | Design, P0-05 | Sanitize parser errors and define JSON syntax vs semantic failures | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
+| F-016 | Design, P0-05 | Validate finite representable monotonic deadlines and overflow | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
+| F-017 | Design, P0-05 | Typed resource-report verification, worker context, partial budget and error attribute | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
+| F-018 | Integration, P0-05/P0-G/P2-03/P2-06 | Q=0 or full local queue requires no waiting but any positive queue timeout still applies through local grant application; align API with coordinator and benchmark design | P0-05 implementation chat, medium | COMPLETE | L-024; 4643299 |
+| F-019 | Editorial, P2-01 | Clarify permit receipt wording in coordinator §5 item 3 to mean local scheduler application of matching valid grant; current atomic eligibility checks already define behavior | Phase 2 implementation chat, low | PENDING | L-024; scheduled with D-04 design update |

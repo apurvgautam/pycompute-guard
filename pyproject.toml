@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pycompute-guard"
+version = "0.1.0.dev0"
+description = "Foundation for bounded CPU-work admission in Python applications"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.165,<0.166"]
+dev = [
+    "build>=1.2,<2",
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=0.26,<2",
+    "mypy>=1.15,<3",
+    "httpx>=0.28,<1",
+    "uvicorn>=0.34,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pycompute_guard = ["py.typed"]
+
+[tool.pytest.ini_options]
+minversion = "8.3"
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/pycompute_guard"]

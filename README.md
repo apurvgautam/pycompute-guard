@@ -1,17 +1,55 @@
 # pycompute-guard
 
-Development foundation for a Python library intended to provide bounded admission
-of CPU-bound work in asyncio applications, with an optional FastAPI integration.
-The planned standalone design uses one application process per resource budget;
-hard CPU and memory enforcement remains the responsibility of the OS.
+pycompute-guard provides bounded admission of CPU-bound work for asyncio
+applications using spawned worker processes. The core guard and resource
+inspection CLI are implemented; this is development software, not a public
+release. The optional FastAPI adapter is not yet available.
 
-**Status:** Packaging foundation only; not a functional guard or a public
-release. The runtime, adapter, CLI and runnable examples are not implemented yet.
+## Standalone usage
+
+Install the package with Python 3.11 or newer, then run the example from a
+checkout:
+
+```sh
+python -m pip install .
+python examples/standalone.py
+```
+
+The example creates one guard for the application lifetime, submits an
+importable function with `run`, and uses `run_with` for per-call timeout
+options. On success it prints `333383335000` and `332833500`. It must be run as
+a script: spawned workers need the `if __name__ == "__main__"` guard. Functions,
+arguments and results must be pickleable. Do not pass connections, sockets,
+locks, request objects, lambdas or closures; workers do not inherit usable
+application context. Do not mutate inputs while they are queued or being
+submitted, and bound payload sizes.
+
+A guard bounds its own workers and waiting queue in one application process;
+it does not share a budget with other application processes. It does not enforce
+hard CPU or memory limits: configure those through the OS or container. A
+response timeout or cancellation stops the caller waiting, but work already
+started may continue; closing the guard waits for tracked work to finish. Bound
+the application's producer too: the guard cannot bound arbitrary numbers of
+coroutines created before admission. See the [execution design](docs/design/03-execution.md)
+for lifecycle and serialization details.
+
+## Resource inspection
+
+```sh
+pycompute-guard inspect
+pycompute-guard inspect --json
+python -m pycompute_guard inspect --max-workers 1 --max-queue 2
+```
+
+Inspection reports a snapshot of the current execution context and selected
+budget without starting workers. It accepts `--max-workers`, `--max-queue`,
+`--queue-timeout` and `--response-timeout`; durations can also be `none`.
+Resource discovery can be incomplete, in which case the report explains the
+conservative fallback. Memory information is diagnostic, not a memory budget.
+Inspect in the same environment as the application and let guard startup
+revalidate the budget. See the [API design](docs/design/05-api.md) for details.
 
 ## Local development
-
-Use Python 3.11 or newer. From a checkout, create and activate a virtual
-environment, then run:
 
 ```sh
 python -m pip install -e ".[dev,fastapi]"
@@ -20,31 +58,12 @@ python -m mypy
 python -m build
 ```
 
-The base distribution declares no third-party runtime dependencies. The
-`fastapi` extra installs FastAPI, but the guard adapter is not yet available.
-The packaging tests build a wheel and install it in separate clean environments
-outside the source tree, including an independent base install and minimum/latest
-FastAPI resolution. Build and extra installation may require network access.
-
-The CI target matrix is standard-GIL CPython 3.11–3.14 on Linux x86-64,
-macOS arm64 and Windows x86-64. This is a verification target, not a support
-claim; successful runs and release evidence must establish actual support.
-
-## Outstanding P1-01 checks
-
-- Verify the approved matrix in CI and record exact environments and dependency
-  versions; finalize tested dependency bounds and transitive licenses.
-- Once the runtime exists, verify documented public exports and type signatures.
-- Once the adapter exists (P1-05), verify its import with the extra and actionable
-  missing-extra behavior without it.
-- Once the CLI exists (P1-06), add its console script and verify installed CLI
-  and module entry parity.
-- Run the standalone and FastAPI examples against clean installed wheels once
-  their implementations are available (P1-05/06); complete release checks in
-  P1-07.
-
-See [the implementation plan](IMPLEMENTATION_PLAN.md) and
-[API and packaging design](docs/design/05-api.md) for scope and acceptance
-criteria.
+The base distribution has no third-party runtime dependencies. The `fastapi`
+extra installs FastAPI but does not yet provide a guard adapter. Packaging tests
+build and install a wheel in clean environments outside the source tree; build
+and extra installation may require network access. The CI target matrix is
+standard-GIL CPython 3.11–3.14 on Linux x86-64, macOS arm64 and Windows x86-64;
+this is a verification target, not a support claim. See the
+[implementation plan](IMPLEMENTATION_PLAN.md) for remaining work.
 
 Licensed under the [MIT License](LICENSE).

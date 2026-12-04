@@ -1,0 +1,102 @@
+import asyncio
+import os
+from concurrent.futures.process import BrokenProcessPool
+
+import pytest
+
+from pycompute_guard import (
+    ComputeGuard, GuardConfig, InvalidCallableError, SerializationError,
+    WorkerError, UnavailableError,
+)
+
+
+def work(value, *, offset):
+    return os.getpid(), value + offset
+
+
+def failure(kind):
+    if kind == "timeout":
+        raise TimeoutError("private")
+    if kind == "cancel":
+        raise asyncio.CancelledError()
+    raise BrokenProcessPool("user error")
+
+
+def bad_result():
+    return lambda: None
+
+
+def crash():
+    os._exit(13)
+
+
+@pytest.mark.asyncio
+async def test_spawn_roundtrip_and_user_errors():
+    async with asyncio.timeout(15):
+        async with ComputeGuard(GuardConfig(max_workers=1)) as guard:
+            pid, result = await guard.run(work, 2, offset=3)
+            assert pid != os.getpid()
+            assert result == 5
+            assert guard.resources.worker_context.initial_checked == 1
+            for kind in ("timeout", "cancel", "broken"):
+                with pytest.raises(WorkerError):
+                    await guard.run(failure, kind)
+            with pytest.raises(SerializationError) as exc:
+                await guard.run(bad_result)
+            assert exc.value.stage == "result"
+            with pytest.raises(SerializationError) as exc:
+                await guard.run(work, lambda: None, offset=3)
+            assert exc.value.stage == "argument"
+            with pytest.raises(InvalidCallableError):
+                await guard.run(lambda: None)
+            assert guard.state == "ready"
+
+
+@pytest.mark.asyncio
+async def test_spawn_crash():
+    async with asyncio.timeout(15):
+        guard = ComputeGuard(GuardConfig(max_workers=1))
+        await guard.start()
+        with pytest.raises(UnavailableError):
+            await guard.run(crash)
+        await guard.close()
+        assert guard.state == "closed"
+
+
+def blocked(marker):
+    from pathlib import Path
+    import time
+
+    Path(marker).write_text(str(os.getpid()))
+    release = Path(marker + ".release")
+    stop = time.monotonic() + 25
+    while not release.exists() and time.monotonic() < stop:
+        time.sleep(.01)
+
+
+@pytest.mark.asyncio
+async def test_spawn_crash_with_live_peer(tmp_path):
+    import multiprocessing
+    from pycompute_guard import inspect_resources
+    report = inspect_resources()
+    if report.cpu.effective_ceiling is None or report.cpu.effective_ceiling < 2:
+        pytest.skip("two worker test requires independently observed capacity")
+    before = {p.pid for p in multiprocessing.active_children()}
+    async with asyncio.timeout(15):
+        guard = ComputeGuard(GuardConfig(max_workers=2))
+        await guard.start()
+        marker = tmp_path / "peer"
+        peer = asyncio.create_task(guard.run(blocked, str(marker)))
+        try:
+            while not marker.exists():
+                await asyncio.sleep(.01)
+            with pytest.raises(UnavailableError):
+                await guard.run(crash)
+            with pytest.raises(UnavailableError):
+                await peer
+        finally:
+            marker.with_name(marker.name + ".release").touch()
+            await guard.close()
+            await asyncio.gather(peer, return_exceptions=True)
+        assert guard.state == "closed"
+        assert {p.pid for p in multiprocessing.active_children()} <= before

@@ -45,6 +45,7 @@ class ComputeGuard:
         self._active: OrderedDict[Record, None] = OrderedDict()
         self._pending: OrderedDict[Record, None] = OrderedDict()
         self._timer: asyncio.TimerHandle | None = None
+        self._timer_token: object | None = None
         self._startup: asyncio.Task[None] | None = None
         self._teardown: asyncio.Task[None] | None = None
         self._workers: set[int] = set()
@@ -256,10 +257,27 @@ class ComputeGuard:
                   if not record.result.done() and record.response_deadline is not None]
         target = min(min(times), now + 3600) if times else None
         if self._timer is not None and (target is None or self._timer.when() > target or self._timer.when() <= now):
-            self._timer.cancel()
-            self._timer = None
+            self._cancel_timer()
         if target is not None and self._timer is None:
-            self._timer = self._loop.call_at(target, self._advance)
+            token = object()
+            self._timer = self._loop.call_at(target, self._timer_fired, token)
+            self._timer_token = token
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = None
+        self._timer_token = None
+
+    def _timer_fired(self, token: object) -> None:
+        if token is not self._timer_token:
+            return
+        # asyncio may invoke a call_at callback before its nominal deadline
+        # (within the loop clock resolution). Retire this one-shot handle
+        # even then, so _advance can rearm the unchanged finite deadline.
+        self._timer = None
+        self._timer_token = None
+        self._advance()
 
     def _submit(self, record: Record) -> None:
         assert self._loop is not None
@@ -375,9 +393,7 @@ class ComputeGuard:
         def error(record: Record, *, queued: bool) -> Exception:
             return (record.expiry(now, queued=queued) if graceful else None) or self._unavailable()
 
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        self._cancel_timer()
         for record in self._waiting:
             record.deliver(error=error(record, queued=True))
         self._waiting.clear()
@@ -440,9 +456,7 @@ class ComputeGuard:
         finally:
             await asyncio.to_thread(self._lane.shutdown, wait=True)
         self._active.clear()
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        self._cancel_timer()
         self._state = "closed"
 
     async def _close_resilient(self) -> None:

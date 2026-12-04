@@ -649,3 +649,110 @@ async def test_concurrent_launcher_and_worker_mismatches_merge_owner_evidence(wo
         await asyncio.gather(first, second, return_exceptions=True)
     assert guard.resources == report
     assert not guard._active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False], ids=["queue", "response"])
+async def test_early_timer_fire_rearms_exact_deadline(monkeypatch, queued):
+    guard = ComputeGuard(GuardConfig(queue_timeout=None))
+    fake = Fake(1, 1)
+    guard._executor = fake
+    await guard.start()
+    first = asyncio.create_task(guard.run(identity, 1))
+    await until(lambda: len(fake.submissions) == 1 and not guard._busy)
+    second = None
+    if queued:
+        second = asyncio.create_task(guard.run(identity, 2))
+        await until(lambda: len(guard._waiting) == 1)
+        record = next(iter(guard._waiting))
+    else:
+        record = next(iter(guard._active))
+
+    loop = asyncio.get_running_loop()
+    clock = loop.time()
+    deadline = clock + 10
+    if queued:
+        record.queue_deadline = deadline
+    else:
+        record.response_deadline = deadline
+
+    scheduled = []
+
+    class Timer:
+        def __init__(self, when, callback, args):
+            self.target = when
+            self.callback = callback
+            self.args = args
+            self.cancelled = False
+
+        def when(self):
+            return self.target
+
+        def cancel(self):
+            self.cancelled = True
+
+        def fire(self):
+            self.callback(*self.args)
+
+    def call_at(when, callback, *args):
+        timer = Timer(when, callback, args)
+        scheduled.append(timer)
+        return timer
+
+    # Intercept only synchronous scheduler transactions; no real event loop
+    # iteration or sleep depends on the artificial clock/scheduled handles.
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "time", lambda: clock)
+        patch.setattr(loop, "call_at", call_at)
+        guard._advance()
+        original = guard._timer
+        assert original.when() == deadline
+        assert len(scheduled) == 1
+
+        clock = deadline - .001
+        original.fire()
+        replacement = guard._timer
+        assert replacement is not original
+        assert replacement.when() == deadline
+        assert len(scheduled) == 2
+        assert not record.result.done()
+
+        # An obsolete notification must not clear a newer live timer.
+        original.fire()
+        assert guard._timer is replacement
+        assert len(scheduled) == 2
+
+        # Cancellation explicitly invalidates the token as well, even if a
+        # canceled callback has already been moved to the loop's ready queue.
+        guard._cancel_timer()
+        assert replacement.cancelled
+        guard._advance()
+        latest = guard._timer
+        assert latest is not replacement
+        assert latest.when() == deadline
+        replacement.fire()
+        assert guard._timer is latest
+        assert len(scheduled) == 3
+
+        clock = deadline
+        latest.fire()
+        assert record.result.done()
+        assert guard._timer is None
+        assert guard._timer_token is None
+        assert len(scheduled) == 3
+        assert len(guard._active) == 1
+        if queued:
+            assert not guard._waiting
+
+    if queued:
+        with pytest.raises(QueueTimeoutError):
+            await second
+        fake.finish(0)
+        assert await first == 1
+    else:
+        with pytest.raises(ResponseTimeoutError):
+            await first
+        assert len(guard._active) == 1
+        fake.finish(0)
+        await until(lambda: not guard._active)
+    await guard.close()

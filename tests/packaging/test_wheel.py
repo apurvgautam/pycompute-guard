@@ -81,3 +81,30 @@ else:
         cwd=tmp_path,
     )
     run(str(python), "-m", "pip", "list", cwd=tmp_path)
+
+
+def test_cli_clean_wheel(wheel: Path, tmp_path: Path) -> None:
+    """Both entry points work in a base-only installation, outside the source tree."""
+    import json
+
+    environment = tmp_path / "env"
+    venv.EnvBuilder(with_pip=True).create(environment)
+    bin_dir = environment / ("Scripts" if os.name == "nt" else "bin")
+    python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    cli = bin_dir / ("pycompute-guard.exe" if os.name == "nt" else "pycompute-guard")
+    run(str(python), "-m", "pip", "install", "--no-deps", str(wheel), cwd=tmp_path)
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    for entry in ([str(cli)], [str(python), "-m", "pycompute_guard"]):
+        result = subprocess.run([*entry, "inspect", "--json"], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, check=True, timeout=30)
+        assert not result.stderr
+        assert json.loads(result.stdout)["status"] == "ok"
+        result = subprocess.run([*entry, "--version"], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, check=True, timeout=30)
+        assert result.stdout.strip() == "pycompute-guard 0.1.0.dev0"
+    run(str(python), "-I", "-c",
+        "import sys; from pycompute_guard.cli import main; "
+        "assert main(['inspect', '--json']) == 0; assert 'fastapi' not in sys.modules",
+        cwd=tmp_path)

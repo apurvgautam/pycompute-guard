@@ -12,6 +12,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.scripts]
+pycompute-guard = "pycompute_guard.cli:main"
+
 [project.optional-dependencies]
 fastapi = ["fastapi>=0.165,<0.166"]
 dev = [

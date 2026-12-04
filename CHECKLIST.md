@@ -21,11 +21,11 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 1 |
-| Active slices | P1-03/P1-04 integrated verification and CI |
-| Latest verified commit | e9b3f48 |
-| GitHub push status | Verified HTTPS push through c6316ca |
+| Active slices | None; next P1-05 FastAPI and standalone examples |
+| Latest verified commit | f4942ab |
+| GitHub push status | Verified HTTPS push through f4942ab |
 | Baseline | c6f33c9 |
-| Latest candidate | Integrated engine/CLI e9b3f48 |
+| Latest candidate | Engine, CLI, and E13 test update f4942ab |
 | Next gate | P1-G |
 
 ## Phase 0 — Research and technical design
@@ -47,9 +47,9 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
 | P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | IN_PROGRESS | Foundation PASS L-025, commit 22929fc pushed; 12/12 foundation CI jobs passed; final examples/installation checks pending |
-| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | IN_PROGRESS | Foundation PASS L-031, d1c6f56; 12/12 native CI jobs passed at c6f33c9 (https://github.com/apurvgautam/pycompute-guard/actions/runs/47308087053); worker-context, real v1/hybrid and positive completeness pending |
-| P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | IN_PROGRESS | Engine foundation PASS L-036, e9b3f48; native matrix and E13 quantitative certification pending |
-| P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | IN_PROGRESS | Engine foundation PASS L-036, e9b3f48; native matrix and E13 quantitative certification pending |
+| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | IN_PROGRESS | Foundation PASS L-031, d1c6f56; 12/12 native CI jobs passed at c6f33c9 (https://github.com/apurvgautam/pycompute-guard/actions/runs/47308087053); worker-context implemented and one-worker Docker smoke passed L-037 (partial verification); real v1/hybrid and positive completeness pending |
+| P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | COMPLETE | Engine correctness PASS L-036/L-038/L-040, e9b3f48/38163dc/f4942ab; 12/12 final CI passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47315428415); Docker smoke L-037; E13 quantitative load remains P1-07 |
+| P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | COMPLETE | Engine correctness PASS L-036/L-038/L-040, e9b3f48/38163dc/f4942ab; 12/12 final CI passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47315428415); Docker smoke L-037; E13 quantitative load remains P1-07 |
 | P1-05 | Standalone usage and FastAPI adapter. Verify lifespan composition, 503 mapping, eligible `Retry-After`, disconnects while queued and running, and request body compatibility | PENDING | — |
 | P1-06 | CLI inspection and basic diagnostics. Verify output sources, conservative fallback labels, stable approved JSON, and lack of secret material | COMPLETE | CLI PASS L-032; commit c6316ca; 12/12 CI jobs passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47309363476); integrated regression at P1-G |
 | P1-07 | Single-app benchmark, release artifacts, and docs. Record throughput, outcomes, latency percentiles, CPU, peak memory, queue duration, light endpoint latency, abandoned work, and overhead | PENDING | — |
@@ -154,6 +154,10 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-034 | 2026-12-04 P1-03/P1-04 | c6f33c9 / 62be93c1 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_engine_review (Sol) | FAIL — F-031–F-034; 31 tests +27 subtests and strict mypy passed |
 | L-035 | 2026-12-04 P1-03/P1-04 | c6f33c9 / 5a7e7969 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_engine_review_v2 (Sol) | FAIL — remaining F-032 concurrent mismatch diagnostics; 46 tests +27 subtests |
 | L-036 | 2026-12-04 P1-03/P1-04 | c6f33c9 / 1af11d80 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_engine_review_v3 (Sol) | PASS — 48+27 on four Python minors; integrated 93+27, strict mypy; no regressions |
+| L-037 | 2026-12-04 P1-02/P1-03/P1-04 | d5cbca1 | Integrated engine | p103_docker_certification (Terra) | PASS one-worker Docker smoke, 512MiB exact memory observation, 1.5 CPU quota observed but applicability unknown, conservative one-worker budget, partial child verification, confirmed close no active child |
+| L-038 | 2026-12-04 P1-03/P1-04 F-035 | d5cbca1 / 45e2ae2b | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_timer_review (Sol) | PASS — 95 tests +27 subtests, strict mypy, independent early-delivery simulation |
+| L-039 | 2026-12-04 P1-03/P1-04 E13 | 38163dc / d7c8808b | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_e13_review (Sol) | FAIL — new ledger logic passes, test waits unbounded under regression; 98 +27 tests passed |
+| L-040 | 2026-12-04 P1-03/P1-04 E13 | 38163dc / a2b7cc2a | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | p103_e13_review_v2 (Sol) | PASS — 98 tests +27 subtests; bounded harness, independent retained ledger, 3 spawn drain cycles; 12/12 final CI passed |
 
 ## Parallel work and Git history
 
@@ -169,8 +173,10 @@ The main chat records each independent slice before dispatch and updates its sta
 | P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | PUSHED — origin/main 5800bd4 |
 | P1-01 | 01a24059-5fa7-71a3-94f4-b34aac7168a5 (Sol) | 95739cd, work/p1-01-package, /tmp/pycompute-guard-p1-01 | Packaging, CI, license, README, root marker, packaging tests | Foundation verified; full P1-01 pending | 22929fc | PUSHED |
 | P1-02 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | 95739cd, work/p1-02-resources, /tmp/pycompute-guard-p1-02 | Config, errors, resources/platform modules, relevant unit tests | Foundation PASS L-031; full P1-02 pending | d1c6f56 | PUSHED |
-| P1-03/P1-04 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | c6f33c9, work/p1-03-engine, /tmp/pycompute-guard-p1-03 | Engine, lifecycle, root exports, worker context and related tests | Foundation PASS L-036 | e9b3f48 | Pending push |
+| P1-03/P1-04 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | c6f33c9, work/p1-03-engine, /tmp/pycompute-guard-p1-03 | Engine, lifecycle, root exports, worker context and related tests | Foundation PASS L-036; Docker smoke L-037 | e9b3f48 | PUSHED |
 | P1-06 | 01a2406d-5606-7002-99c8-3057c4696dac (Sol) | c6f33c9, work/p1-06-cli, /tmp/pycompute-guard-p1-06 | CLI/module entry, console script, CLI tests | COMPLETE L-032; 12/12 CI jobs passed | c6316ca | PUSHED |
+| P1-03/P1-04 follow-up | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | d5cbca1, work/p1-03-timer, /tmp/pycompute-guard-p1-03-timer | Timer callback and engine deadline tests | PASS L-038 | 38163dc | PUSHED |
+| P1-03/P1-04 E13 | 01a2406d-5676-7390-b6f2-724cd52698f2 (Sol) | 38163dc, work/p1-03-e13, /tmp/pycompute-guard-p1-03-e13 | Deterministic retained-work and real-spawn abandonment tests | COMPLETE L-040; 12/12 CI jobs passed | f4942ab | PUSHED |
 
 ## New findings and requirements
 
@@ -212,3 +218,5 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-032 | Defect, P1-03/P1-04 | Startup/runtime worker/launcher mismatch reports must invalidate budget and preserve provenance/slot accounting | Original engine chat, medium | COMPLETE | L-036; e9b3f48 |
 | F-033 | Defect, P1-03/P1-04 | Lane-constructor failure must sanitize error and leave valid state with safe close | Original engine chat, medium | COMPLETE | L-036; e9b3f48 |
 | F-034 | Defect, P1-03/P1-04 | Honor queue/response deadline precedence on graceful close; add deterministic positive/exact expiry, promotion, completion and startup tests | Original engine chat, medium | COMPLETE | L-036; e9b3f48 |
+| F-035 | Defect, P1-03/P1-04 | Early asyncio timer callback can retain already-fired handle and lose deadline; deterministic rearm test. Windows 3.11/3.12 CI long-running, root cause unconfirmed | Original engine chat, high | COMPLETE | L-038; 38163dc; corrected CI 47313431958 12/12 PASS |
+| F-036 | Test coverage, P1-03/P1-04/E13 | Repeated cancellation and timeout bursts while backend work is retained; independent retained payload ledger and real spawn abandonment checks; quantitative load follows P1-07 | Original engine chat, medium | COMPLETE | L-040; f4942ab; final CI 47315428415 12/12 PASS |

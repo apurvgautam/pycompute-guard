@@ -33,6 +33,7 @@ def test_wheel_contents(wheel: Path) -> None:
         names = archive.namelist()
     assert "pycompute_guard/__init__.py" in names
     assert "pycompute_guard/py.typed" in names
+    assert "pycompute_guard/fastapi.py" in names
     assert any(name.endswith(".dist-info/licenses/LICENSE") for name in names)
     assert not any(name.startswith(("tests/", "docs/", "examples/")) for name in names)
 
@@ -71,8 +72,18 @@ assert pathlib.Path(pycompute_guard.__file__).with_name("py.typed").is_file()
 mode = sys.argv[1]
 if mode == "base":
     assert importlib.util.find_spec("fastapi") is None
+    try:
+        import pycompute_guard.fastapi
+    except ImportError as exc:
+        assert "pycompute-guard[fastapi]" in str(exc)
+    else:
+        raise AssertionError("adapter import unexpectedly succeeded")
 else:
     import fastapi
+    from pycompute_guard.fastapi import FastAPIAdapter
+    guard = pycompute_guard.ComputeGuard()
+    FastAPIAdapter(guard)
+    assert guard.state == "new"
     print("FastAPI:", fastapi.__version__)
     if mode == "minimum":
         assert fastapi.__version__ == "0.165.0"

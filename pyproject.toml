@@ -42,4 +42,4 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src/pycompute_guard"]
+files = ["src/pycompute_guard", "tests/typing/fastapi_signatures.py"]

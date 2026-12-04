@@ -756,3 +756,272 @@ async def test_early_timer_fire_rearms_exact_deadline(monkeypatch, queued):
         fake.finish(0)
         await until(lambda: not guard._active)
     await guard.close()
+
+
+class RetainedBackend(Fake):
+    """Independent backend work/payload ledger, not a view of guard slots.
+
+    Ordinary cancellation deliberately leaves entries in this ledger until the
+    backend explicitly retires a work item or confirms generation shutdown.
+    """
+
+    def __init__(self, slots=2, queue=3):
+        super().__init__(slots, queue)
+        self.retire.clear()
+        self.lock = threading.Lock()
+        self.work = {}
+        self.submitted = 0
+        self.cancel_attempts = 0
+        self.peak_work = 0
+        self.peak_payload = 0
+        self.joined = False
+
+    def submit(self, fn, args, kwargs):
+        backend = self
+
+        class TrackedFuture(Future):
+            def cancel(self):
+                with backend.lock:
+                    backend.cancel_attempts += 1
+                return super().cancel()
+
+        future = TrackedFuture()
+        with self.lock:
+            work_id = self.submitted
+            self.submitted += 1
+            self.work[work_id] = (future, args, kwargs)
+            self.peak_work = max(self.peak_work, len(self.work))
+            self.peak_payload = max(
+                self.peak_payload, sum(len(item[1][0]) for item in self.work.values()),
+            )
+        return future
+
+    def snapshot(self):
+        with self.lock:
+            return (tuple(self.work),
+                    sum(len(item[1][0]) for item in self.work.values()),
+                    self.submitted, self.cancel_attempts)
+
+    def retire_one(self, work_id):
+        with self.lock:
+            future, args, kwargs = self.work.pop(work_id)
+        result = pickle.dumps(args[0])
+        del args, kwargs
+        future.set_result(Outcome("success", result))
+
+    def unsolicited_cancel(self, work_id):
+        with self.lock:
+            future = self.work[work_id][0]
+        # Simulate an infrastructure cancellation, not cancellation initiated
+        # by the guard. The backend still owns the retained work and payload.
+        assert Future.cancel(future)
+
+    def shutdown(self):
+        self.shutdown_count += 1
+        assert self.retire.wait(10)
+        with self.lock:
+            self.work.clear()
+            self.joined = True
+        return True
+
+
+async def _e13_result(task):
+    """Bound a result observation without waiting for cancellation to finish."""
+    done, _ = await asyncio.wait((task,), timeout=5)
+    assert task in done, "E13 caller outcome was not delivered within 5 seconds"
+    return task.result()
+
+
+async def _e13_cleanup(guard, backend, tasks):
+    # Release the fake shutdown barrier before any potentially blocking
+    # cleanup, including cancellation of a failed startup/close caller.
+    backend.retire.set()
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+
+    close = asyncio.create_task(guard.close())
+    tasks = [*tasks, close]
+    done, pending = await asyncio.wait(tasks, timeout=5)
+    timed_out = bool(pending)
+    if pending:
+        for task in pending:
+            task.cancel()
+        completed, pending = await asyncio.wait(pending, timeout=5)
+        done.update(completed)
+
+    # Retrieve every completed outcome, even if the test failed earlier.
+    for task in done:
+        if not task.cancelled():
+            task.exception()
+    assert not pending, "E13 cleanup tasks did not join within 10 seconds"
+    assert not timed_out, "E13 cleanup exceeded its 5-second deadline"
+    close.result()
+
+
+@pytest.mark.asyncio
+async def test_repeated_abandonment_bursts_bound_independent_backend_ledger():
+    slots, queue, payload_size = 2, 3, 4096
+    guard = ComputeGuard(GuardConfig(queue_timeout=None))
+    backend = RetainedBackend(slots, queue)
+    guard._executor = backend
+    all_tasks = [asyncio.create_task(guard.start())]
+
+    def check_bounds(expected_ids, expected_waiting, expected_submitted):
+        ids, payload_bytes, submitted, cancels = backend.snapshot()
+        assert ids == expected_ids
+        assert payload_bytes == len(ids) * payload_size
+        assert submitted == expected_submitted
+        assert cancels == 0
+        assert len(guard._active) == len(ids) <= slots
+        assert len(guard._waiting) == expected_waiting <= queue
+        assert len(guard._active) + len(guard._waiting) <= slots + queue
+        assert not guard._pending
+        assert guard._command is None
+        assert not guard._busy
+
+    def expire(record):
+        # Apply an exact elapsed response deadline in the owner transaction,
+        # without wall-clock delay or reliance on timer delivery order.
+        assert record.response_deadline is not None
+        record.response_deadline = asyncio.get_running_loop().time()
+
+    async def rejected():
+        task = asyncio.create_task(guard.run(identity, bytes(payload_size)))
+        all_tasks.append(task)
+        with pytest.raises(OverloadedError):
+            await _e13_result(task)
+
+    try:
+        await _e13_result(all_tasks[0])
+        for cycle in range(4):
+            # Every cycle fills both slots, then abandons both accepted calls.
+            base = cycle * slots
+            active = [
+                asyncio.create_task(guard.run(identity, bytes(payload_size))),
+                asyncio.create_task(guard.run_with(
+                    RunOptions(response_timeout=60), identity, bytes(payload_size))),
+            ]
+            all_tasks.extend(active)
+            await until(lambda: backend.snapshot()[2] == base + slots and not guard._busy)
+            ids = tuple(range(base, base + slots))
+            check_bounds(ids, 0, base + slots)
+            active[0].cancel()
+            active[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await _e13_result(active[0])
+            response_record = tuple(guard._active)[1]
+            expire(response_record)
+            guard._advance()
+            with pytest.raises(ResponseTimeoutError):
+                await _e13_result(active[1])
+            check_bounds(ids, 0, base + slots)
+
+            # While the independent backend retains both abandoned payloads,
+            # repeatedly fill and empty the entire public waiting queue.
+            for wave in range(12):
+                waiting = [
+                    asyncio.create_task(guard.run_with(
+                        RunOptions(response_timeout=60), identity,
+                        bytes([wave]) * payload_size))
+                    for _ in range(queue)
+                ]
+                all_tasks.extend(waiting)
+                await until(lambda: len(guard._waiting) == queue)
+                check_bounds(ids, queue, base + slots)
+                for _ in range(5):
+                    await rejected()
+                    check_bounds(ids, queue, base + slots)
+
+                records = tuple(guard._waiting)
+                waiting[0].cancel()
+                waiting[0].cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await _e13_result(waiting[0])
+                check_bounds(ids, queue - 1, base + slots)
+                for record in records[1:]:
+                    expire(record)
+                guard._advance()
+                for task in waiting[1:]:
+                    with pytest.raises(ResponseTimeoutError):
+                        await _e13_result(task)
+                check_bounds(ids, 0, base + slots)
+                assert guard._timer is None
+
+            # Only explicit backend retirement can restore either slot.
+            backend.retire_one(ids[0])
+            await until(lambda: len(guard._active) == 1)
+            check_bounds(ids[1:], 0, base + slots)
+            backend.retire_one(ids[1])
+            await until(lambda: not guard._active)
+            check_bounds((), 0, base + slots)
+            assert guard._timer is None
+
+        assert backend.peak_work == slots
+        assert backend.peak_payload == slots * payload_size
+        assert backend.snapshot()[2] == 4 * slots
+    finally:
+        await _e13_cleanup(guard, backend, all_tasks)
+    assert backend.joined
+    assert backend.shutdown_count == 1
+    assert backend.snapshot() == ((), 0, 4 * slots, 0)
+
+
+@pytest.mark.asyncio
+async def test_unsolicited_backend_cancellation_retains_payload_until_confirmed_join():
+    slots, queue, payload_size = 2, 1, 4096
+    guard = ComputeGuard(GuardConfig(queue_timeout=None))
+    backend = RetainedBackend(slots, queue)
+    guard._executor = backend
+    all_tasks = [asyncio.create_task(guard.start())]
+    try:
+        await _e13_result(all_tasks[0])
+        tasks = [
+            asyncio.create_task(guard.run(identity, bytes(payload_size)))
+            for _ in range(slots + queue)
+        ]
+        all_tasks.extend(tasks)
+        await until(lambda: backend.snapshot()[2] == slots
+                    and not guard._busy and len(guard._waiting) == queue)
+        assert backend.snapshot() == ((0, 1), slots * payload_size, slots, 0)
+        backend.unsolicited_cancel(0)
+        for task in tasks:
+            with pytest.raises(UnavailableError):
+                await _e13_result(task)
+        await until(lambda: backend.shutdown_count == 1)
+        assert guard.state == "failed"
+        assert len(guard._active) == slots
+        assert not guard._waiting
+        assert backend.snapshot() == ((0, 1), slots * payload_size, slots, 0)
+        assert not backend.joined
+        for _ in range(20):
+            task = asyncio.create_task(guard.run(identity, bytes(payload_size)))
+            all_tasks.append(task)
+            with pytest.raises(UnavailableError):
+                await _e13_result(task)
+        assert backend.snapshot() == ((0, 1), slots * payload_size, slots, 0)
+
+        # Even ordinary retirement of a peer cannot restore capacity once
+        # the whole generation is uncertain.
+        backend.retire_one(1)
+        await asyncio.sleep(0)
+        assert len(guard._active) == slots
+        assert backend.snapshot() == ((0,), payload_size, slots, 0)
+        assert not backend.joined
+
+        close_waiter = asyncio.create_task(guard.close())
+        all_tasks.append(close_waiter)
+        await asyncio.sleep(0)
+        close_waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await _e13_result(close_waiter)
+        assert guard.state == "failed"
+        assert len(guard._active) == slots
+        assert backend.snapshot() == ((0,), payload_size, slots, 0)
+    finally:
+        await _e13_cleanup(guard, backend, all_tasks)
+    assert backend.joined
+    assert backend.shutdown_count == 1
+    assert backend.snapshot() == ((), 0, slots, 0)
+    assert guard.state == "closed"
+    assert not guard._active

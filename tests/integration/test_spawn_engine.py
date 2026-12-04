@@ -100,3 +100,46 @@ async def test_spawn_crash_with_live_peer(tmp_path):
             await asyncio.gather(peer, return_exceptions=True)
         assert guard.state == "closed"
         assert {p.pid for p in multiprocessing.active_children()} <= before
+
+
+@pytest.mark.asyncio
+async def test_spawn_repeated_running_abandonment_drains_before_reuse(tmp_path):
+    import multiprocessing
+    from pycompute_guard import OverloadedError
+
+    before = {p.pid for p in multiprocessing.active_children()}
+    async with asyncio.timeout(15):
+        async with ComputeGuard(GuardConfig(max_workers=1, max_queue=0)) as guard:
+            worker_pid = None
+            for wave in range(3):
+                marker = tmp_path / f"abandoned-{wave}"
+                task = asyncio.create_task(guard.run(blocked, str(marker)))
+                try:
+                    while not marker.exists() or not marker.read_text():
+                        await asyncio.sleep(.01)
+                    pid = int(marker.read_text())
+                    assert pid != os.getpid()
+                    if worker_pid is None:
+                        worker_pid = pid
+                    assert pid == worker_pid
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                    assert len(guard._active) == 1
+                    for _ in range(10):
+                        with pytest.raises(OverloadedError):
+                            await guard.run(work, wave, offset=1)
+                        assert len(guard._active) == 1
+                finally:
+                    marker.with_name(marker.name + ".release").touch()
+                    await asyncio.gather(task, return_exceptions=True)
+
+                # Do not submit another call until the abandoned invocation
+                # actually returns and its backend completion releases the slot.
+                while guard._active:
+                    await asyncio.sleep(.01)
+                pid, result = await guard.run(work, wave, offset=1)
+                assert pid == worker_pid
+                assert result == wave + 1
+        assert guard.state == "closed"
+        assert {p.pid for p in multiprocessing.active_children()} <= before

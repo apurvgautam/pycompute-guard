@@ -21,10 +21,10 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 1 |
-| Active slices | None — Phase 1 ready |
-| Latest verified commit | 4643299 |
-| GitHub push status | Confirmed SSH remote; Phase 0 history present on origin/main through 5800bd4 |
-| Baseline | b0aacce |
+| Active slices | P1-01 package foundation; P1-02 resource/config |
+| Latest verified commit | 22929fc |
+| GitHub push status | Verified HTTPS push through 22929fc; SSH account lacks write permission |
+| Baseline | 95739cd (Phase 1) |
 | Latest candidate | Integrated design 4643299 (PASS) |
 | Next gate | P1-G |
 
@@ -46,8 +46,8 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
-| P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | PENDING | — |
-| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | PENDING | — |
+| P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | IN_PROGRESS | Foundation PASS L-025, commit 22929fc pushed; 12/12 foundation CI jobs passed; final examples/installation checks pending |
+| P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | ISSUE | L-026 failed; F-020–F-024 assigned to implementation chat |
 | P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | PENDING | — |
 | P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | PENDING | — |
 | P1-05 | Standalone usage and FastAPI adapter. Verify lifespan composition, 503 mapping, eligible `Retry-After`, disconnects while queued and running, and request body compatibility | PENDING | — |
@@ -142,6 +142,8 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-022 | 2026-12-04 P0-05 | 3217b0a / f98620b4 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 01a2404e-8630-7fe0-848f-1a6a726c842a (Sol) | PASS — F-013 through F-017 resolved |
 | L-023 | 2026-12-04 P0-G | 6de7fe0 integrated design | All six slice implementation chats above | 01a2404f-9a1e-7c43-9208-b17598022dd3 (Sol) | FAIL — F-018 cross-design timeout contract |
 | L-024 | 2026-12-04 P0-05/P0-G | 6de7fe0 + 42e6a61c | P0-05 original chat and all other accepted slices | 01a24051-7ac6-7e73-a185-65383b5050ca (Sol) | PASS — F-018 resolved, all 20 deliverables, integrated design verified |
+| L-025 | 2026-12-04 P1-01 foundation | 95739cd / 35115b05 | 01a24059-5fa7-71a3-94f4-b34aac7168a5 (Sol) | 01a2405c-ba4e-7402-b503-f50740cf1645 (Terra) | PASS — clean wheel/base/extra and mypy independent macOS review; 12/12 CI jobs passed at 22929fc (https://github.com/apurvgautam/pycompute-guard/actions/runs/47306150818) |
+| L-026 | 2026-12-04 P1-02 | 95739cd / 9c3e5746 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | 01a2405d-90fa-7732-9787-4930115b4eea (Sol) | FAIL — F-020–F-024; 9 initial tests passed; design gaps |
 
 ## Parallel work and Git history
 
@@ -155,6 +157,8 @@ The main chat records each independent slice before dispatch and updates its sta
 | P0-04 | 01a24042-7ea5-7352-9b5d-c096653fb475 (Sol) | fa23177, shared workspace | docs/design/04-coordinator.md; P0-01/P0-03 complete | COMPLETE, L-013 | 2ad7d54 | PUSHED — origin/main 5800bd4 |
 | P0-06 | 01a24044-d645-7d60-84bf-1047889d7ca7 (Sol) | fa23177, shared workspace | docs/design/06-validation-roadmap.md; final P0-G alignment pending | COMPLETE, L-021 | d3ef099 | PUSHED — origin/main 5800bd4 |
 | P0-05 | 01a24046-c10e-7e52-a4fc-a5e1a05a340d (Sol) | 3217b0a, shared workspace | docs/design/05-api.md; P0-01/02/03 complete | COMPLETE, L-024 | 4643299 | PUSHED — origin/main 5800bd4 |
+| P1-01 | 01a24059-5fa7-71a3-94f4-b34aac7168a5 (Sol) | 95739cd, work/p1-01-package, /tmp/pycompute-guard-p1-01 | Packaging, CI, license, README, root marker, packaging tests | Foundation verified; full P1-01 pending | 22929fc | PUSHED |
+| P1-02 | 01a24059-601e-7420-9124-6413f588f536 (Sol) | 95739cd, work/p1-02-resources, /tmp/pycompute-guard-p1-02 | Config, errors, resources/platform modules, relevant unit tests | ISSUE; fixes in progress | — | Pending verification |
 
 ## New findings and requirements
 
@@ -181,3 +185,8 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-017 | Design, P0-05 | Typed resource-report verification, worker context, partial budget and error attribute | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
 | F-018 | Integration, P0-05/P0-G/P2-03/P2-06 | Q=0 or full local queue requires no waiting but any positive queue timeout still applies through local grant application; align API with coordinator and benchmark design | P0-05 implementation chat, medium | COMPLETE | L-024; 4643299 |
 | F-019 | Editorial, P2-01 | Clarify permit receipt wording in coordinator §5 item 3 to mean local scheduler application of matching valid grant; current atomic eligibility checks already define behavior | Phase 2 implementation chat, low | PENDING | L-024; scheduled with D-04 design update |
+| F-020 | Defect, P1-02 | Discovery completeness and multiple verified cgroup views, ancestry aggregation | Original implementation chat, high | IN_PROGRESS | L-026 |
+| F-021 | Defect, P1-02 | Version-backed finite quota applicability and CPU-equivalent diagnostics | Original implementation chat, high | IN_PROGRESS | L-026 |
+| F-022 | Defect, P1-02 | v1 hierarchical memory limit and inherited cpuset | Original implementation chat, high | IN_PROGRESS | L-026 |
+| F-023 | Defect, P1-02 | Retry changing snapshots with raw scheduling/topology inputs; memory usage provenance and Windows warnings | Original implementation chat, medium | IN_PROGRESS | L-026 |
+| F-024 | Defect, P1-02 | End-to-end resource discovery fixtures and budget/report assertions | Original implementation chat, medium | IN_PROGRESS | L-026 |

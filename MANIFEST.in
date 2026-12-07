@@ -1,0 +1,11 @@
+# The source distribution includes usage/reference docs and runnable examples.
+# Keep benchmark evidence, internal verification artifacts, and test code in
+# the source checkout; none are needed to build or use the library.
+include LICENSE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
+include IMPLEMENTATION_PLAN.md
+include docs/fastapi.md
+include docs/design/*.md
+include examples/*.py
+prune tests
+prune benchmarks
+global-exclude *.py[cod] .DS_Store

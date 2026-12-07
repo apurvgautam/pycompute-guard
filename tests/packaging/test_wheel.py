@@ -1,9 +1,10 @@
-"""Exercise the actual wheel independently of source and development tools."""
+"""Exercise built distribution artifacts independently of the source checkout."""
 
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import venv
 import zipfile
 
@@ -21,21 +22,70 @@ def run(*args: str, cwd: Path) -> None:
 
 
 @pytest.fixture(scope="module")
-def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    output = tmp_path_factory.mktemp("wheel")
-    run(sys.executable, "-m", "build", "--wheel", "--outdir", str(output), cwd=ROOT)
-    (artifact,) = output.glob("*.whl")
+def distribution(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output = tmp_path_factory.mktemp("distribution")
+    # By default build creates an sdist, then builds the wheel from that sdist.
+    run(sys.executable, "-m", "build", "--outdir", str(output), cwd=ROOT)
+    return output
+
+
+@pytest.fixture(scope="module")
+def wheel(distribution: Path) -> Path:
+    (artifact,) = distribution.glob("*.whl")
     return artifact
 
 
+def test_sdist_contents(distribution: Path) -> None:
+    from email.parser import BytesParser
+
+    (artifact,) = distribution.glob("*.tar.gz")
+    with tarfile.open(artifact, "r:gz") as archive:
+        names = {
+            Path(*Path(member.name).parts[1:]).as_posix(): member
+            for member in archive.getmembers() if member.isfile()
+        }
+        required = {
+            "LICENSE", "README.md", "MANIFEST.in", "pyproject.toml",
+            "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+            "examples/standalone.py", "examples/fastapi_app.py",
+            "docs/fastapi.md", "docs/design/03-execution.md",
+            "src/pycompute_guard/__init__.py", "src/pycompute_guard/py.typed",
+            "PKG-INFO",
+        }
+        assert required <= names.keys()
+        assert not any(name.startswith(("tests/", "benchmarks/", ".git/")) for name in names)
+        assert "CHECKLIST.md" not in names
+        assert "docs/release-readiness.md" not in names
+        assert not any(name.endswith((".pyc", ".pyo", ".DS_Store")) for name in names)
+
+        license_file = archive.extractfile(names["LICENSE"])
+        package_info = archive.extractfile(names["PKG-INFO"])
+        assert license_file is not None and package_info is not None
+        assert license_file.read() == (ROOT / "LICENSE").read_bytes()
+        meta = BytesParser().parsebytes(package_info.read())
+        assert meta["Version"] == "0.1.0.dev0"
+        assert meta["License-Expression"] == "MIT"
+        assert meta["License-File"] == "LICENSE"
+        assert meta["Requires-Python"] == ">=3.11"
+
+
 def test_wheel_contents(wheel: Path) -> None:
+    from email.parser import BytesParser
+
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
+        (license_name,) = [name for name in names if name.endswith(".dist-info/licenses/LICENSE")]
+        (metadata_name,) = [name for name in names if name.endswith(".dist-info/METADATA")]
+        assert archive.read(license_name) == (ROOT / "LICENSE").read_bytes()
+        meta = BytesParser().parsebytes(archive.read(metadata_name))
+        assert meta["Version"] == "0.1.0.dev0"
+        assert meta["License-Expression"] == "MIT"
+        assert meta["Requires-Python"] == ">=3.11"
     assert "pycompute_guard/__init__.py" in names
     assert "pycompute_guard/py.typed" in names
     assert "pycompute_guard/fastapi.py" in names
     assert any(name.endswith(".dist-info/licenses/LICENSE") for name in names)
-    assert not any(name.startswith(("tests/", "docs/", "examples/")) for name in names)
+    assert not any(name.startswith(("tests/", "docs/", "examples/", "benchmarks/")) for name in names)
 
 
 @pytest.mark.parametrize("extra", ["base", "minimum", "latest"])
@@ -92,6 +142,19 @@ else:
         cwd=tmp_path,
     )
     run(str(python), "-m", "pip", "list", cwd=tmp_path)
+    if extra == "base":
+        # Copy the standalone source example outside the checkout so the
+        # generated worker imports the installed package, not repo source.
+        example = tmp_path / "standalone.py"
+        example.write_bytes((ROOT / "examples" / "standalone.py").read_bytes())
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env.pop("PYTHONHOME", None)
+        result = subprocess.run(
+            [str(python), str(example)], cwd=tmp_path, env=env,
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        assert result.stdout.splitlines() == ["333383335000", "332833500"]
 
 
 def test_cli_clean_wheel(wheel: Path, tmp_path: Path) -> None:

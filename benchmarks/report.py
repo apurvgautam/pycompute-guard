@@ -130,7 +130,7 @@ def guard_replay_issues(path: Path, mode: str, replay: Any, index: dict[str, str
     This is not a second event-level replay. An indexed but absent, failed,
     or contradictory replay must never qualify a locally valid v7 block.
     """
-    present = {name for name in GUARD_FILES if f"{mode}/{name}" in index}
+    present = {name for name in GUARD_FILES if str(Path(mode) / name) in index}
     if mode != "protected":
         return ["unexpected_comparator_guard_trace"] if replay is not None or present else []
     reasons = []
@@ -239,7 +239,7 @@ def examine(path: Path, row: dict[str, Any], plan: dict[str, Any],
             # Require indexed raw observables, not just detached summary files.
             required = ("requests.jsonl", "server.jsonl", "resources.jsonl", "execution-accounting.json",
                         "client-accounting.json", "reconciliation.json")
-            if not all(f"{mode}/{name}" in index for name in required):
+            if not all(str(Path(mode) / name) in index for name in required):
                 reasons.append("missing_raw_observations")
             guard_trace = summary.get("guard_trace")
             if manifest["schema_version"] == 7:

@@ -16,7 +16,9 @@ python -m benchmarks.report --plan /evidence/native-primary-plan \
 
 The trial directory defaults to the frozen plan's `trial_root`. Use
 `--trials /evidence/relocated-trials` when the original evidence has been
-copied without modifying it. For a completed indexed local matrix smoke, use
+copied without modifying it. Index keys use the evidence producer's
+native relative path spelling; cross-OS copying/analysis of indexes is not
+a supported compatibility claim. For a completed indexed local matrix smoke, use
 its directory as `--plan`. A plan with **no** trials is also valid input:
 it produces an explicitly incomplete coverage report. No reference trial
 execution is implied or supplied.

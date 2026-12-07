@@ -1,6 +1,6 @@
 """Synthetic indexed inputs only; no benchmark execution or timing assertions."""
 from copy import deepcopy
-from pathlib import Path
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -298,3 +298,40 @@ def test_v7_invalid_replay_cannot_be_locally_valid(tmp_path, problem):
     assert group["eligible_block_ids"] == []
     assert group["paired_goodput_ratio"]["n_repetitions"] == 0
     assert "guard_trace" in " ".join(result["blocks"][0]["reasons"])
+
+
+@pytest.mark.parametrize(("schema", "missing", "reason"), [
+    (6, None, None),
+    (7, None, None),
+    (6, "requests.jsonl", "missing_raw_observations"),
+    (7, "guard-trace.jsonl", "missing_guard_trace_evidence"),
+])
+def test_native_windows_relative_index_membership(tmp_path, monkeypatch, schema, missing, reason):
+    rows = [row("trial")]
+    directory, trials, evidence = fixture(tmp_path, rows)
+    path = evidence(rows[0], schema=schema)
+    if missing:
+        (path / "protected" / missing).unlink()
+        (path / "sha256.json").unlink()
+        index(path)
+    plan = inputs.read_json(directory / "plan.json")
+    verify_index = inputs.verify_index
+
+    def windows_index(directory):
+        # Real on-disk integrity verification first; only simulate the native
+        # Windows spelling of returned relative keys, not cross-OS copying or
+        # acceptance of incomplete/hash-mismatched indexes.
+        validated = verify_index(directory)
+        return {str(PureWindowsPath(name)): digest for name, digest in validated.items()}
+
+    monkeypatch.setattr(report.inputs, "verify_index", windows_index)
+    monkeypatch.setattr(report, "Path", PureWindowsPath)
+    # examine receives a real platform-native filesystem directory, but
+    # relative index membership now uses Windows path spelling.
+    result = report.examine(path, rows[0], plan, None)
+    assert "protected\\summary.json" in windows_index(path)
+    if missing:
+        assert result["status"] == "INVALID"
+        assert reason in result["modes"]["protected"]["reasons"]
+    else:
+        assert result["status"] == report.VALID

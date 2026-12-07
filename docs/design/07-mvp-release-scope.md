@@ -69,8 +69,9 @@ test green.
   passed 12/12 jobs; the checklist L-070/L-071 records 425 tests +27
   subtests locally and mypy 14 files. This precedes the final release
   revision. Earlier portability failures remain in the checklist.
-- The [real-resource evidence](../resource-certification.md) and
-  CHECKLIST L-037/L-054 describe independent Docker Desktop v2 aarch64
+- The real-resource evidence (checkout-only: `docs/resource-certification.md`)
+  and checklist entries L-037/L-054 (checkout-only: `CHECKLIST.md`)
+  describe independent Docker Desktop v2 aarch64
   results on Linux `6.12.76-linuxkit`, CPython 3.12.15: two CPUs in
   placement, memory limits 536870912 / 402653184 / 671088640 bytes,
   observed CPU settings 1.5 / 0.5 / visible unlimited respectively.

@@ -21,12 +21,12 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 1 |
-| Active slices | Phase 1 independently verified; unpublished 0.1.0 candidate f95f5f7; no active implementation |
-| Latest verified commit | b573eeb (hosted raw evidence, L-096) |
-| GitHub push status | Verified evidence b573eeb included in main integration and push; evidence branch mvp-evidence/phase1-71a9736 |
+| Active slices | Phase 1 independently verified; v0.1.0 publication authorized, blocked on PyPI authentication |
+| Latest verified commit | 2e95afa (publication procedure, L-097) |
+| GitHub push status | Verified evidence b573eeb and publication procedure 2e95afa included in main integration and push |
 | Baseline | c6f33c9 |
-| Latest candidate | Unpublished artifact candidate f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw repetition 47785143934 12/12, 69,720 passing instances; raw final CI environments/dependencies/skips verified L-096; local sustained and limited Docker PASS; integrated tooling 496+27, mypy14, CI 47799820823 12/12 PASS; P1-G COMPLETE, D-08 pending |
-| Next gate | P2-01 (D-04 design decision); D-08 separate approval before publishing v0.1.0 |
+| Latest candidate | Unpublished artifact candidate f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw repetition 47785143934 12/12, 69,720 passing instances; raw final CI environments/dependencies/skips verified L-096; local sustained and limited Docker PASS; integrated tooling 496+27, mypy14, CI 47799820823 12/12 PASS; P1-G COMPLETE, D-08 approved; PyPI authentication pending |
+| Next gate | v0.1.0 upload and public verification (PyPI authentication blocked), then P2-01 (D-04 design decision) |
 
 ## Phase 0 — Research and technical design
 
@@ -53,7 +53,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | P1-05 | Standalone usage and FastAPI adapter. Verify lifespan composition, 503 mapping, eligible `Retry-After`, disconnects while queued and running, and request body compatibility | COMPLETE | E10–E12 PASS L-043; integrated wheel/examples PASS L-045; 12/12 CI PASS (https://github.com/apurvgautam/pycompute-guard/actions/runs/47317779204) |
 | P1-06 | CLI inspection and basic diagnostics. Verify output sources, conservative fallback labels, stable approved JSON, and lack of secret material | COMPLETE | CLI PASS L-032; commit c6316ca; 12/12 CI jobs passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47309363476); integrated regression at P1-G |
 | P1-07 | Single-app benchmark, release artifacts, and docs. Record throughput, outcomes, latency percentiles, CPU, peak memory, queue duration, light endpoint latency, abandoned work, and overhead | COMPLETE | Release prep PASS L-046 and exploratory harness PASS L-052; 246 tests +27 subtests and strict mypy integrated; [CI 47760889092](https://github.com/apurvgautam/pycompute-guard/actions/runs/47760889092) 12/12 PASS. Calibration tooling PASS L-053, 09a92a0; HTTP frozen-input integration PASS L-056 and private trace prerequisite PASS L-055/L-058; corrected integrated CI 47766014458 12/12 PASS; trace wiring L-063, plan L-062/L-065, read-only preflight L-064, reporting L-067, standalone/cold tooling L-068 verified. Integrated 425 tests +27 subtests, mypy 14 files and [CI 47770865174](https://github.com/apurvgautam/pycompute-guard/actions/runs/47770865174) 12/12 PASS. Reference quantitative protocol and related tooling/host certification explicitly deferred by approved scope amendment (L-072); local sustained PASS L-084 and hosted results L-085, actual local observational PASS L-090, final artifact PASS L-086/L-091; cold spawn observation PASS L-093; hosted raw/detailed CI evidence PASS L-096 |
-| P1-G | Independent verification passes narrowed MVP correctness/reliability, native CI, conservative Docker, observational workload and artifact gates in scope 07; D-08 separate before publication | COMPLETE | L-072 approved scope; L-084, L-086/L-091, L-090/L-093 and L-095 local/artifact PASS; L-096 fresh independent raw evidence PASS, b573eeb; all required narrowed checks accepted, deferred reference certification remains unpassed before P2-G; D-08 pending |
+| P1-G | Independent verification passes narrowed MVP correctness/reliability, native CI, conservative Docker, observational workload and artifact gates in scope 07; D-08 separate before publication | COMPLETE | L-072 approved scope; L-084, L-086/L-091, L-090/L-093 and L-095 local/artifact PASS; L-096 fresh independent raw evidence PASS, b573eeb; all required narrowed checks accepted, deferred reference certification remains unpassed before P2-G; D-08 v0.1.0 approved L-097 |
 
 ## Phase 2 — Shared Coordinator
 
@@ -110,7 +110,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | D-05 | PENDING | — |
 | D-06 | PENDING | — |
 | D-07 | PENDING | — |
-| D-08 | PENDING | Record separately for each version |
+| D-08 | COMPLETE (v0.1.0 only) | 2026-12-07 user approved the recommended publication after P1-G. Exact f95f5f7 wheel/sdist only; see L-097. PyPI authentication and upload pending. Future versions require separate approval |
 
 ## Handoff and verification log
 
@@ -214,6 +214,7 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-094 | 2026-12-07 cold observation portability | 5d40177 / efe1323f | p1_cold_http_impl (Sol) | p1_cold_portable_verify (Sol) | PASS — 12 focused; missing killpg and Windows CLI guard simulation; test-only; runtime unchanged; integrated 496 tests +27 subtests, mypy 14, [CI 47799820823](https://github.com/apurvgautam/pycompute-guard/actions/runs/47799820823) 12/12 PASS |
 | L-095 | 2026-12-07 revised overall P1-G review | f95f5f7 + evidence through 5d40177 | Main | p1_gate_review (Sol) | BLOCKED solely hosted raw repetition archives + detailed final ordinary CI env/dependency/skip logs; all local narrowed gates and artifact candidate PASS; D-08 pending |
 | L-096 | 2026-12-07 hosted raw evidence and final P1-G | 4b31248 / 83e8f22acf9622b0abffa4f796535f587f4375d6 | p1_raw_impl + p1_final_logs_impl (parallel Sol) | p1_raw_gate_verify (fresh Sol) | PASS — independent parser recomputed archive SHA256, 2,736 manifest entries, exact Git provenance, 1,332 reports, 69,720 instances / 209,160 phases, zero skips/failures; exact f95f5f7 ordinary CI all 12, 5,704 passed and 104 inapplicable Windows skips, mypy14, clean install checks. F-060 resolved. Main accepts narrowed P1-G; no deferred reference or publication claim. Evidence b573eeb: [raw repetitions](docs/mvp-hosted-raw-verification.md), [final CI](docs/mvp-final-ci-verification.md) |
+| L-097 | 2026-12-07 v0.1.0 publication authorization and procedure | 987f019 / d14a28c6befd146967151b5596007f36af89f017 | v010_publication_record_impl (Terra) | v010_publication_record_verify (fresh Terra) | PASS — user authorized exact verified artifacts, hashes and strict Twine check confirmed; [publication procedure](docs/v0.1.0-publication.md) independently verified; upload BLOCKED pending PyPI authentication, no project publication or tag claimed |
 
 ## Parallel work and Git history
 
@@ -268,6 +269,7 @@ The main chat records each independent slice before dispatch and updates its sta
 | P1 artifact evidence | p1_artifact_record_impl (Terra) | ddd6f62, work/p1-v010-artifact-record | New artifact record only | COMPLETE L-091 | c70782b | PUSHED |
 | P1-G cold HTTP observation | p1_cold_http_impl (Sol) | c70782b, work/p1-mvp-cold-http | New local observation harness/tests/docs only; F-059 | COMPLETE L-093/L-094 | 5d40177/577408a | PUSHED
 | P1-G hosted raw evidence | p1_raw_impl + p1_final_logs_impl (parallel Sol) | 4b31248, work/p1-hosted-raw, /tmp/pcg-hosted-raw-review | Two disjoint evidence documents; no runtime changes | COMPLETE L-096; fresh p1_raw_gate_verify PASS | b573eeb | Included in main push |
+| v0.1.0 publication preparation | v010_publication_record_impl (Terra) | 987f019, work/v010-publish, /tmp/pcg-v010-publish | Publication procedure only | COMPLETE L-097; actual upload blocked pending PyPI authentication | 2e95afa | Included in main push |
 
 ## New findings and requirements
 

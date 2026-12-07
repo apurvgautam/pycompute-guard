@@ -5,6 +5,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from ._trace import _TraceKey
 from .errors import QueueTimeoutError, ResponseTimeoutError
 
 
@@ -16,6 +17,7 @@ class Record:
     result: asyncio.Future[tuple[Any, Exception | None]]
     queue_deadline: float | None
     response_deadline: float | None
+    trace_key: _TraceKey | None = None
 
     def expiry(self, now: float, *, queued: bool) -> Exception | None:
         q, r = self.queue_deadline, self.response_deadline

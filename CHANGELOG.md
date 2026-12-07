@@ -1,9 +1,10 @@
 # Changelog
 
-All notable changes will be recorded here. Version `0.1.0` is prepared for an authorized GitHub-only release;
-publication is not yet complete and PyPI publication is deferred.
+All notable changes will be recorded here. Version `0.1.0` is published as a
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
+PyPI publication is deferred.
 
-## 0.1.0 standalone MVP — GitHub release prepared
+## 0.1.0 standalone MVP — GitHub release
 
 - Framework-independent asyncio guard with a spawn-based process pool,
   configurable running and waiting capacity, queue and response deadlines,

@@ -3,14 +3,13 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. This is
-prepared for a GitHub-only `0.1.0` release. Publication is not yet
-complete; PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
+published as a [GitHub-only `0.1.0` release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0).
+PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
 for the exact candidate and release status.
 
 ## Installation
 
-Once the GitHub release and `v0.1.0` tag are published, install the tagged
-source with either pip or uv:
+Install the `v0.1.0` tagged source with either pip or uv:
 
 ```sh
 python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
@@ -27,7 +26,7 @@ uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-
 
 These are alternative packaging tools. Installing from GitHub requires Git and
 may require network access to obtain build dependencies and optional packages;
-it does not require a PyPI account. The release will also provide the retained
+it does not require a PyPI account. The release also provides the retained
 wheel and source distribution identified in the publication record.
 
 ## Standalone usage

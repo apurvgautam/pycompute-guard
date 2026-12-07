@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -168,7 +169,67 @@ async def test_trace_fifo_cancellation_and_independent_retained_backend():
         history = by_request(events, request_id)
         admitted = next(e for e in history if e.event == "admit_queued")
         reserved = next(e for e in history if e.event == "reserve")
-        assert admitted.time < reserved.time
+        # Clock resolution can coalesce different transitions. The trace's
+        # sequence, not a strictly positive elapsed duration, proves order.
+        assert admitted.sequence < reserved.sequence
+        assert admitted.time <= reserved.time
+
+
+class RegisteredFake(Fake):
+    """Expose callback registration without reading stdlib private fields."""
+
+    def __init__(self):
+        super().__init__(slots=1, queue=1)
+        self.registered = threading.Event()
+
+    def submit(self, fn, args, kwargs):
+        registered = self.registered
+
+        class RegistrationFuture(Future):
+            def add_done_callback(self, callback):
+                super().add_done_callback(callback)
+                registered.set()
+
+        future = RegistrationFuture()
+        self.submissions.append((args, future))
+        return future
+
+
+@pytest.mark.asyncio
+async def test_trace_distinct_queue_transitions_can_share_clock_tick(monkeypatch):
+    fake = RegisteredFake()
+    guard, trace = instrument(fake)
+    loop = asyncio.get_running_loop()
+    async with guard:
+        first = asyncio.create_task(request(guard, 90, 90))
+        await until(fake.registered.is_set)
+
+        # Simulate two distinct owner decisions inside one coarse clock
+        # tick. Only freeze while performing the controlled transitions;
+        # the watchdog falls back to real time on an unexpected stall.
+        original = loop.time
+        tick = original()
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "time", lambda: tick if original() < tick + 5 else original())
+            async with asyncio.timeout(5):
+                second = asyncio.create_task(request(guard, 91, 91))
+                await asyncio.sleep(0)
+                assert len(guard._waiting) == 1
+                fake.finish(0)
+                assert await first == 90  # owner outcome has already promoted second
+                assert not guard._waiting
+
+        await until(lambda: len(fake.submissions) == 2)
+        fake.finish(1)
+        assert await second == 91
+
+    events = trace.drain()
+    assert replay(events, slots=1, queue=1) == (set(), set(), set())
+    history = by_request(events, 91)
+    admitted = next(e for e in history if e.event == "admit_queued")
+    reserved = next(e for e in history if e.event == "reserve")
+    assert admitted.sequence < reserved.sequence
+    assert admitted.time == reserved.time
 
 
 @pytest.mark.asyncio
@@ -500,11 +561,14 @@ async def test_trace_control_lane_dispatch_failure_before_take(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_trace_cancellation_in_delivery_to_caller_gap():
-    fake = Fake()
+    fake = RegisteredFake()
     guard, trace = instrument(fake)
     async with guard:
         task = asyncio.create_task(request(guard, 81, 81))
-        await until(lambda: len(fake.submissions) == 1 and not guard._busy)
+        # Submit acknowledgement may already have reached the owner while
+        # the lane is still registering its callback. Wait for the callback
+        # registration barrier so completion schedules outcome first.
+        await until(fake.registered.is_set)
         # Future completion schedules the owner outcome before cancellation.
         # Cancellation is applied before the shield can resume the caller.
         fake.finish(0)

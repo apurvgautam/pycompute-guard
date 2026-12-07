@@ -145,9 +145,14 @@ retirement per reservation, no overlap between queue and active sets, bounds
 `waiting <= Q`, `active <= S`, `pending <= active`, FIFO eligible promotions
 and no promotion after deadline. No count can be obtained by adding active
 and pending. Derive accepted→reserve wait from the combined immediate event
-or the two queued events; non-promoted wait belongs in separate censored/
-decision distributions, not successful queue-latency samples. Compare
-dispatch→submit acknowledgement with owner `time` values; separately report
+or the two queued events. Distinct owner transitions can have equal timestamps
+on a coarse monotonic clock: use sequence for ordering, and accept a measured
+zero elapsed queue interval even for a queued admission (which is still not an
+immediate reservation). On Windows, CPython 3.11–3.12 can have an approximately
+15.6 ms monotonic clock tick; [CPython 3.13 changed to a higher-resolution
+clock](https://docs.python.org/3.13/whatsnew/3.13.html#time). Non-promoted wait
+belongs in separate censored/decision distributions, not successful
+queue-latency samples. Compare dispatch→submit acknowledgement with owner `time` values; separately report
 dispatch→lane take, lane take→lane submit observation and lane observation→
 owner ack using the distinct timestamp fields. Callback-entry→owner delivery
 measures *observed* result availability to delivery (includes callback

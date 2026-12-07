@@ -1,0 +1,32 @@
+{
+  "cases": [],
+  "docker": {
+    "architecture": "aarch64",
+    "cgroup_driver": "cgroupfs",
+    "cgroup_version": "2",
+    "cpu_count": 10,
+    "kernel": "6.12.76-linuxkit",
+    "memory_bytes": 8321712128,
+    "operating_system": "Docker Desktop",
+    "runtime": "runc",
+    "server_version": "29.4.3"
+  },
+  "harness_sha256": "7b89f4f1c2f9668bdc244aeeb356b092e827f37b5ed3a64574012c86be888f53",
+  "host": {
+    "architecture": "arm64",
+    "system": "Darwin"
+  },
+  "image": {
+    "architecture": "arm64",
+    "id": "sha256:dddfd7e07f9d15aeeca61529320492139d21cac7f0070c00609243e51e4e0016",
+    "os": "linux"
+  },
+  "matrix_is_full_certification": false,
+  "matrix_verdict": "blocked",
+  "reason": "requested_controller_version_not_available",
+  "recorded_at_utc": "2026-12-07T06:15:13.877288+00:00",
+  "schema_version": 1,
+  "source_revision": "7c903ca37eebb7bd6e5006247fbf52824c932359",
+  "source_sha256": "99555132e1d4f46046c43c79a387d0e9e2d30ecb27d62dbba9adc2186d036334",
+  "source_tree_dirty": false
+}

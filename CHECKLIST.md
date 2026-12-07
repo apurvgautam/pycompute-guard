@@ -21,11 +21,11 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 1 |
-| Active slices | None; next P1-07 benchmark and release preparation; P1-02 certification remains open |
-| Latest verified commit | 5a1e0d6 |
-| GitHub push status | Verified HTTPS push through 5a1e0d6 |
+| Active slices | No active implementation slices; P1-07 local harness and release prep verified; reference benchmark tooling/evidence and P1-02 certification remain open |
+| Latest verified commit | d34cde1 |
+| GitHub push status | Verified HTTPS push through d34cde1 |
 | Baseline | c6f33c9 |
-| Latest candidate | Integrated P1-05 5a1e0d6; CI 47317779204 12/12 PASS |
+| Latest candidate | Integrated P1-07 partial d34cde1; 246 tests +27 subtests and mypy 13 files PASS; CI 47760889092 12/12 PASS |
 | Next gate | P1-G |
 
 ## Phase 0 — Research and technical design
@@ -46,14 +46,14 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
-| P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | IN_PROGRESS | Foundation PASS L-025, 22929fc; integrated clean wheel/base/extra/examples PASS L-043/L-045; 12/12 CI 47317779204 PASS; final dependency bounds/licenses and release artifact audit pending P1-07 |
+| P1-01 | Package, optional FastAPI extra, CI matrix, clean-wheel install, and runnable examples | IN_PROGRESS | Foundation PASS L-025, 22929fc; integrated clean wheel/base/extra/examples PASS L-043/L-045; 12/12 CI 47317779204 PASS; bounded dependency/build and release artifact audit PASS L-046, 12cdb0c; exact final release artifact and license re-audit pending |
 | P1-02 | Effective CPU and memory limits and reasoned defaults. Verify affinity, cgroups v1/v2 including inherited limits, fractions, missing or malformed data, Docker without daemon access, and invalid overrides | IN_PROGRESS | Foundation PASS L-031, d1c6f56; 12/12 native CI jobs passed at c6f33c9 (https://github.com/apurvgautam/pycompute-guard/actions/runs/47308087053); worker-context implemented and one-worker Docker smoke passed L-037 (partial verification); real v1/hybrid and positive completeness pending |
 | P1-03 | CPU pool and bounded admission. Verify concurrent saturation, zero waiting capacity, queue timeout, submit failures, child exceptions, serialization failures, and supported start methods | COMPLETE | Engine correctness PASS L-036/L-038/L-040, e9b3f48/38163dc/f4942ab; 12/12 final CI passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47315428415); Docker smoke L-037; E13 quantitative load remains P1-07 |
 | P1-04 | Lifecycle and accounting. Verify queued and repeated cancellation, dispatch races, running cancellation, response timeout, normal or failed completion, worker crash, and shutdown with queued and running tasks | COMPLETE | Engine correctness PASS L-036/L-038/L-040, e9b3f48/38163dc/f4942ab; 12/12 final CI passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47315428415); Docker smoke L-037; E13 quantitative load remains P1-07 |
 | P1-05 | Standalone usage and FastAPI adapter. Verify lifespan composition, 503 mapping, eligible `Retry-After`, disconnects while queued and running, and request body compatibility | COMPLETE | E10–E12 PASS L-043; integrated wheel/examples PASS L-045; 12/12 CI PASS (https://github.com/apurvgautam/pycompute-guard/actions/runs/47317779204) |
 | P1-06 | CLI inspection and basic diagnostics. Verify output sources, conservative fallback labels, stable approved JSON, and lack of secret material | COMPLETE | CLI PASS L-032; commit c6316ca; 12/12 CI jobs passed (https://github.com/apurvgautam/pycompute-guard/actions/runs/47309363476); integrated regression at P1-G |
-| P1-07 | Single-app benchmark, release artifacts, and docs. Record throughput, outcomes, latency percentiles, CPU, peak memory, queue duration, light endpoint latency, abandoned work, and overhead | PENDING | — |
-| P1-G | Independent verification passes the approved matrix and benchmark gates. Release scope is documented and D-08 is recorded before publication | PENDING | — |
+| P1-07 | Single-app benchmark, release artifacts, and docs. Record throughput, outcomes, latency percentiles, CPU, peak memory, queue duration, light endpoint latency, abandoned work, and overhead | IN_PROGRESS | Release prep PASS L-046 and exploratory harness PASS L-052; 246 tests +27 subtests and strict mypy integrated; [CI 47760889092](https://github.com/apurvgautam/pycompute-guard/actions/runs/47760889092) 12/12 PASS. Reference matrix tooling, approved instrumentation and reference execution still pending; Linux x86-64 dedicated ≥16 GiB unavailable (Docker VM aarch64 ~8 GiB) |
+| P1-G | Independent verification passes the approved matrix and benchmark gates. Release scope is documented and D-08 is recorded before publication | BLOCKED | P1-02 live cgroup certification and P1-07 reference matrix/evidence outstanding; D-08 pending |
 
 ## Phase 2 — Shared Coordinator
 
@@ -163,6 +163,13 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-043 | 2026-12-04 P1-05 adapter revised | 307fc19 / e133bd66 | p105_implementation (Sol) | p105_adapter_verify_v2 (Sol) | PASS — 149 tests +27 subtests; mypy 13 files including typed fixture; deterministic E11 regressions and mutation check; F-037 resolved |
 | L-044 | 2026-12-04 P1-05 README | 68d49eb / 4f924fdc | p105_standalone (Terra) | p105_readme_verify (Terra) | Conditional on integration with adapter; scope and commands verified; integrated confirmation L-045 |
 | L-045 | 2026-12-04 P1-05 integrated | 5a1e0d6 | Both implementation agents | p105_integrated_wheel_verify (Terra) | PASS — clean wheel, standalone outputs 333383335000/332833500, real Uvicorn 200 health and compute, exit 0 and both child PIDs gone, README links valid, macOS arm64 CPython 3.14.6; integrated CI 47317779204 12/12 PASS |
+| L-046 | 2026-12-07 P1-07/P1-01 release prep | d4b0d9d / 17f2e39f | p107_release_impl (Sol) | p107_release_verify (Terra) | PASS — independent clean sdist-to-wheel build, strict Twine, pip check and 6 packaging tests; scoped release docs/artifacts only; release slice CI 47756541506 PASS; exact final release artifacts and transitive license re-audit pending |
+| L-047 | 2026-12-07 P1-07 benchmark tooling | d4b0d9d / 26db11ea | p107_bench_impl (Sol) | p107_bench_verify (Sol) | FAIL — evidence-integrity errors F-038; 169 tests +27 subtests pass; four-mode smoke, abandonment and cap probes retained at /tmp/p107-benchverify.a4uysn |
+| L-048 | 2026-12-07 P1-07 benchmark revised | d4b0d9d / aa764616 | p107_bench_impl (Sol) | p107_bench_verify_v2 (Sol) | FAIL — 201 tests +27 subtests, four-mode smoke and cap/abandonment passed; shadow metric schema, lifecycle and missing mode-event issues F-039 |
+| L-049 | 2026-12-07 P1-07 benchmark revised | d4b0d9d / 6eac43f5 | p107_bench_impl (Sol) | p107_bench_verify_v3 (Sol) | FAIL — further contradictory evidence F-040; revised schema/event checks improved |
+| L-050 | 2026-12-07 P1-07 benchmark revised | d4b0d9d / 8f33659f | p107_bench_impl (Sol) | p107_bench_verify_v4 (Sol) | FAIL — 233 tests +27 subtests, four-mode smoke and 53 hashes pass; additional lifetime/accounting contradictions F-041 |
+| L-051 | 2026-12-07 P1-07 benchmark revised | d4b0d9d / 276e9dcd | p107_bench_impl (Sol) | p107_bench_verify_v5 (Sol) | FAIL — remaining queue-expiry and aggregate worker bound contradictions F-042 |
+| L-052 | 2026-12-07 P1-07 benchmark revised | d4b0d9d / be98c1d4 | p107_bench_impl (Sol) | p107_bench_verify_v6 (Sol) | PASS — 245 tests +27 subtests; four modes 240/240 compute, 119/120 light (one expected Uvicorn rejection), 53 hashes, deadline/overlap probes and clean teardown; local only, /tmp/p107-verify6.srv1ZI; integrated 246 tests +27 subtests, mypy 13 files, CI 47760889092 12/12 PASS |
 
 ## Parallel work and Git history
 
@@ -185,6 +192,8 @@ The main chat records each independent slice before dispatch and updates its sta
 | P1-05 adapter | p105_implementation (Sol) | 307fc19, work/p1-05-fastapi, /tmp/pycompute-guard-p1-05 | Adapter, FastAPI example, adapter tests, optional dependency metadata if justified | COMPLETE L-043; 12/12 CI PASS | f3542f6 | PUSHED |
 | P1-05 standalone | p105_standalone (Terra) | 307fc19, work/p1-05-standalone, /tmp/pycompute-guard-p1-05-standalone | README, standalone example and standalone-specific tests | COMPLETE L-041 | 68d49eb | PUSHED |
 | P1-05 README integration | p105_standalone (Terra) | 68d49eb, work/p1-05-standalone | README only; depends on accepted adapter | COMPLETE L-044/L-045 | 5a1e0d6 | PUSHED |
+| P1-07 benchmark tooling | p107_bench_impl (Sol) | d4b0d9d, work/p1-07-benchmark, /tmp/pycompute-guard-p1-07-benchmark | benchmarks/ and tests/test_benchmark*; P1-03–06 foundation | COMPLETE, L-052 (bounded exploratory tooling only) | d34cde1 | PUSHED |
+| P1-07/P1-01 release readiness | p107_release_impl (Sol) | d4b0d9d, work/p1-07-release, /tmp/pycompute-guard-p1-07-release | Release docs and release-specific checks only; no shared config changes | COMPLETE, L-046 (bounded packaging slice) | 12cdb0c | PUSHED |
 
 ## New findings and requirements
 
@@ -229,3 +238,9 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-035 | Defect, P1-03/P1-04 | Early asyncio timer callback can retain already-fired handle and lose deadline; deterministic rearm test. Windows 3.11/3.12 CI long-running, root cause unconfirmed | Original engine chat, high | COMPLETE | L-038; 38163dc; corrected CI 47313431958 12/12 PASS |
 | F-036 | Test coverage, P1-03/P1-04/E13 | Repeated cancellation and timeout bursts while backend work is retained; independent retained payload ledger and real spawn abandonment checks; quantitative load follows P1-07 | Original engine chat, medium | COMPLETE | L-040; f4942ab; final CI 47315428415 12/12 PASS |
 | F-037 | Test coverage, P1-05/E11 | Completed watcher and delivered result/error tie plus ASGI send/disconnect order not captured by regression suite; independent inline checks passed. Add deterministic committed tests. | p105_implementation, medium | COMPLETE | L-043; f3542f6 |
+| F-038 | Defect, P1-07 | Reconcile successful measured and warmup IDs to route/worker events and verified checksum; reject foreign/duplicate/contradictory events, record malformed schema/503 safely without aborting evidence | p107_bench_impl, high | COMPLETE | L-047; L-052 verified fix, d34cde1 |
+| F-039 | Defect, P1-07 | Reject shadow metric keys and malformed data without throwing, reconcile lifecycle PID/order, comparator events and required mode-specific records | p107_bench_impl, high | COMPLETE | L-048; L-052 verified fix, d34cde1 |
+| F-040 | Defect, P1-07 | Reject impossible mode-specific outcomes, impossible client/worker timing, declining cumulative CPU, deadline-inconsistent timeout and queued admission with idle capacity | p107_bench_impl, high | COMPLETE | L-049; L-052 verified fix, d34cde1 |
+| F-041 | Defect, P1-07 | Require bounded abandonment event before cancel, disallow bounded success after expiry, disallow overlapping invocations on same synchronous worker PID | p107_bench_impl, high | COMPLETE | L-050; L-052 verified fix, d34cde1 |
+| F-042 | Defect, P1-07 | Reject queued reservation after queue deadline and aggregate synchronous worker intervals above configured slots | p107_bench_impl, high | COMPLETE | L-051; L-052 verified fix, d34cde1 |
+| F-043 | Certification, P1-07/P1-G | Full approved reference protocol (calibration, instrumentation, lanes, matrix, raw evidence) not yet implemented/executed; local exploratory harness cannot certify thresholds. Dedicated Linux x86-64 ≥8 logical CPUs/16 GiB, isolated generator and actual resource envelopes required | Phase 1 benchmark implementation chat, high | IN_PROGRESS | L-052; design/06-validation-roadmap §§2–5; no scope reduction approved |

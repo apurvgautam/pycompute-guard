@@ -85,7 +85,11 @@ def test_permission_unknown_is_not_process_group_disappearance(monkeypatch):
     def probe_error(*args):
         raise PermissionError(errno.EPERM, "not confirmed")
 
-    monkeypatch.setattr(cold.os, "killpg", probe_error)
+    # Native Windows has no os.killpg. Exercise that case on every host
+    # without calling an actual process-group API.
+    monkeypatch.delattr(cold.os, "killpg", raising=False)
+    assert not hasattr(cold.os, "killpg")
+    monkeypatch.setattr(cold.os, "killpg", probe_error, raising=False)
     assert cold.group_state(1234) == "unknown_permission"
 
     def missing(*args):
@@ -93,3 +97,18 @@ def test_permission_unknown_is_not_process_group_disappearance(monkeypatch):
 
     monkeypatch.setattr(cold.os, "killpg", missing)
     assert cold.group_state(1234) == "gone"
+
+
+def test_cli_rejects_windows_before_launch(monkeypatch, tmp_path):
+    output = tmp_path / "never-created"
+    monkeypatch.setattr(cold.sys, "platform", "win32")
+    monkeypatch.setattr(cold.sys, "argv", ["mvp_cold_http", "--output", str(output)])
+
+    def unexpected_run(*args):
+        pytest.fail("unsupported platform must not enter the observation runner")
+
+    monkeypatch.setattr(cold, "run", unexpected_run)
+    with pytest.raises(SystemExit) as error:
+        cold.main()
+    assert error.value.code == 2
+    assert not output.exists()

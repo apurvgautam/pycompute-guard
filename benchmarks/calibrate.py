@@ -138,7 +138,8 @@ def metadata(command: str, smoke: bool, **settings: Any) -> dict[str, Any]:
 
 
 def target_ok(cpu_ms: float, target_ms: float) -> bool:
-    return abs(cpu_ms / target_ms - 1) <= TARGET_RELATIVE_TOLERANCE
+    tolerance = target_ms * TARGET_RELATIVE_TOLERANCE
+    return target_ms - tolerance <= cpu_ms <= target_ms + tolerance
 
 
 def scaled_iterations(iterations: int, measured_ms: float, target_ms: float) -> int:
@@ -291,6 +292,8 @@ def rate_trial(output: Path, profile: str, inputs: dict[str, Input], order: list
                             raise ValueError("call count safety ceiling reached")
                         name = class_for(profile, next_id, order)
                         submitted = time.monotonic_ns()
+                        if measure_end is not None and submitted >= measure_end:
+                            break
                         write_row(stream, {"event": "submit", "id": next_id, "class": name,
                                            "submitted_ns": submitted})
                         future = submit(executor, inputs[name])

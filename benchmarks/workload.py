@@ -1,6 +1,7 @@
 """Importable deterministic workload and worker-side execution observations."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -30,11 +31,17 @@ def event(path: Path, kind: str, request_id: str, **fields: object) -> None:
 
 
 def observed_work(request_id: str, iterations: int, operand: int, payload: bytes,
-                  output: str) -> int:
+                  output: str, *, calibrated: bool = False) -> int:
     path = Path(output) / f"worker-{os.getpid()}.jsonl"
-    event(path, "started", request_id)
+    fields = {"iterations": iterations, "operand": operand, "payload_size": len(payload),
+              "payload_sha256": hashlib.sha256(payload).hexdigest()} if calibrated else {}
+    event(path, "started", request_id, **fields)
     cpu_start = time.process_time_ns()
     result = checksum(iterations, operand, payload)
     cpu_ns = time.process_time_ns() - cpu_start
     event(path, "finished", request_id, checksum=result, workload_cpu_ns=cpu_ns)
     return result
+
+
+def observed_calibrated_work(request_id: str, iterations: int, operand: int, payload: bytes, output: str) -> int:
+    return observed_work(request_id, iterations, operand, payload, output, calibrated=True)

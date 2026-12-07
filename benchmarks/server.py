@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import multiprocessing
 import socket
@@ -11,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, asdict
 from pathlib import Path
+from typing import Callable
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -18,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from pycompute_guard import ComputeGuard, GuardConfig
 from pycompute_guard.fastapi import FastAPIAdapter
-from benchmarks.workload import event, observed_work
+from benchmarks.workload import event, expected_checksum, observed_calibrated_work, observed_work
 
 
 MODES = ("unmanaged", "bounded", "uvicorn", "protected")
@@ -30,14 +32,15 @@ def unavailable(code: str) -> HTTPException:
 
 class DirectPool:
     """Direct spawn pool. Futures are not cancelled by caller abandonment."""
-    def __init__(self, slots: int, output: Path) -> None:
+    def __init__(self, slots: int, output: Path, work: Callable[..., int] = observed_work) -> None:
         self.pool = ProcessPoolExecutor(max_workers=slots, mp_context=multiprocessing.get_context("spawn"))
         self.log = output / "server.jsonl"
         self.output = output
+        self.work = work
         self.backend: set[asyncio.Future[int]] = set()
 
     def submit(self, request_id: str, iterations: int, operand: int, payload: bytes) -> asyncio.Future[int]:
-        future = asyncio.wrap_future(self.pool.submit(observed_work, request_id, iterations,
+        future = asyncio.wrap_future(self.pool.submit(self.work, request_id, iterations,
                                                        operand, payload, str(self.output)))
         self.backend.add(future)
         event(self.log, "submitted", request_id, retained=len(self.backend))
@@ -76,8 +79,9 @@ class BoundedPool(DirectPool):
     Queue and response deadlines start at local admission. No disconnect receive
     monitor here: Uvicorn disconnect alone does not cancel the endpoint task.
     """
-    def __init__(self, slots: int, queue: int, output: Path, policy_off: bool) -> None:
-        super().__init__(slots, output)
+    def __init__(self, slots: int, queue: int, output: Path, policy_off: bool,
+                 work: Callable[..., int] = observed_work) -> None:
+        super().__init__(slots, output, work)
         self.slots, self.queue = slots, queue
         self.policy_off = policy_off
         self.active: set[Job] = set()
@@ -205,7 +209,24 @@ class Input(BaseModel):
 def build_app(args: argparse.Namespace) -> FastAPI:
     output = Path(args.output)
     log = output / "server.jsonl"
-    payload = bytes([7]) * args.payload_size
+    payload = bytes([7]) * (args.payload_size or 0)
+    frozen_trace = None
+    if getattr(args, "calibrated_trace", None) is not None:
+        data = Path(args.calibrated_trace).read_bytes()
+        if hashlib.sha256(data).hexdigest() != args.trace_sha256:
+            raise ValueError("calibrated trace hash mismatch")
+        frozen_trace = {}
+        for row in json.loads(data):
+            if row["kind"] != "compute":
+                continue
+            n, operand, size = row["iterations"], row["operand"], row["payload_size"]
+            if (row["id"] in frozen_trace or type(n) is not int or not 1 <= n <= 20_000_000
+                    or type(operand) is not int or not 0 <= operand <= 65535
+                    or type(size) is not int or size not in (0, 65536)
+                    or row["expected"] != expected_checksum(n, operand, size)):
+                raise ValueError("invalid calibrated trace input")
+            frozen_trace[row["id"]] = (n, operand, size)
+    work = observed_calibrated_work if frozen_trace is not None else observed_work
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -220,8 +241,8 @@ def build_app(args: argparse.Namespace) -> FastAPI:
             # Public diagnostics only. No private guard probes.
             (output / "guard-resources.json").write_text(json.dumps(asdict(guard.resources), default=str, indent=2))
         else:
-            direct = (BoundedPool(args.slots, args.queue, output, args.policy_off)
-                      if args.mode == "bounded" else DirectPool(args.slots, output))
+            direct = (BoundedPool(args.slots, args.queue, output, args.policy_off, work)
+                      if args.mode == "bounded" else DirectPool(args.slots, output, work))
             app.state.direct = direct
 
         async def lag_monitor():
@@ -253,13 +274,23 @@ def build_app(args: argparse.Namespace) -> FastAPI:
     @app.post("/compute")
     async def compute(body: Input, request: Request):
         request_id = body.request_id
-        event(log, "route_entered", request_id)
+        iterations, operand, work_payload = args.iterations, body.operand, payload
+        if frozen_trace is not None:
+            item = frozen_trace.get(request_id)
+            if item is None or body.operand != item[1]:
+                raise HTTPException(422, detail="request does not match calibrated trace")
+            iterations, operand, size = item
+            work_payload = b"\x07" * size
+            event(log, "route_entered", request_id, iterations=iterations, operand=operand,
+                  payload_size=size, payload_sha256=hashlib.sha256(work_payload).hexdigest())
+        else:
+            event(log, "route_entered", request_id)
         try:
             if args.mode == "protected":
-                result = await app.state.adapter.run_after_body(request, observed_work, request_id,
-                                                                 args.iterations, body.operand, payload, str(output))
+                result = await app.state.adapter.run_after_body(request, work, request_id,
+                                                                 iterations, operand, work_payload, str(output))
             else:
-                result = await app.state.direct.run(request_id, args.iterations, body.operand, payload)
+                result = await app.state.direct.run(request_id, iterations, operand, work_payload)
         except HTTPException as exc:
             event(log, "route_error", request_id, status=exc.status_code, code=exc.detail.get("code"))
             raise
@@ -284,11 +315,20 @@ def main() -> None:
     parser.add_argument("--output", required=True)
     parser.add_argument("--slots", type=int, required=True)
     parser.add_argument("--queue", type=int, required=True)
-    parser.add_argument("--iterations", type=int, required=True)
-    parser.add_argument("--payload-size", type=int, choices=(0, 65536), required=True)
+    parser.add_argument("--iterations", type=int)
+    parser.add_argument("--payload-size", type=int, choices=(0, 65536))
     parser.add_argument("--policy-off", action="store_true")
+    parser.add_argument("--calibrated-trace", type=Path)
+    parser.add_argument("--trace-sha256")
     args = parser.parse_args()
-    if not (1 <= args.slots <= 4 and 0 <= args.queue <= 32 and 1 <= args.iterations <= 20_000_000):
+    if (args.calibrated_trace is None) != (args.trace_sha256 is None):
+        parser.error("calibrated trace and hash must be supplied together")
+    if args.calibrated_trace is None:
+        if args.iterations is None or not 1 <= args.iterations <= 20_000_000 or args.payload_size is None:
+            parser.error("exploratory server requires bounded iterations and payload size")
+    elif args.iterations is not None or args.payload_size is not None:
+        parser.error("calibrated trace cannot be combined with manual iterations or payload size")
+    if not (1 <= args.slots <= 4 and 0 <= args.queue <= 32):
         parser.error("server configuration exceeds local harness safety limits")
     # The listening socket is bound exclusively to localhost with an OS-chosen
     # free port, eliminating both a port race and arbitrary remote traffic.

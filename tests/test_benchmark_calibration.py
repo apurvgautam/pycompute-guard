@@ -12,6 +12,8 @@ import sys
 import pytest
 
 from benchmarks import calibrate as c
+from benchmarks import inputs as ci
+from benchmarks.run import make_trace
 from benchmarks.workload import checksum
 
 
@@ -29,6 +31,10 @@ def test_scale_and_target_qualification():
     assert c.scaled_iterations(1, 1e6, 10) == 1
     assert c.scaled_iterations(c.MAX_ITERATIONS, .1, 500) == c.MAX_ITERATIONS
     assert c.target_ok(100, 100)
+    assert c.target_ok(85, 100)
+    assert c.target_ok(115, 100)
+    assert not c.target_ok(84.999999, 100)
+    assert not c.target_ok(115.000001, 100)
     assert not c.target_ok(50, 100)
     with pytest.raises(ValueError):
         c.scaled_iterations(100, 0, 10)
@@ -127,6 +133,42 @@ def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path):
                                if p.is_file() and p != directory / "sha256.json"}
         assert all(hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest for name, digest in hashes.items())
     c.verify_frozen_evidence(frozen)
+    rates_path = output / "rates/rates.json"
+    options = {"deployment": "native", "envelope": "constrained", "smoke": True}
+    for profile in c.PROFILES:
+        for multiplier in ci.MULTIPLIERS:
+            calibrated = ci.load(frozen, rates_path, profile=profile, multiplier=multiplier, **options)
+            assert calibrated.rate == rates["profiles"][profile]["median_saturated_rate"] * multiplier
+            # Small trace only: no assertion that a given offered rate fits the
+            # bounded HTTP safety cap, and no performance threshold.
+            trace = make_trace(.2, .3, calibrated.rate, 9, 1, 0, True, frozen=calibrated)
+            assert trace == make_trace(.2, .3, calibrated.rate, 9, 1, 0, True, frozen=calibrated)
+            compute = [a for a in trace if a.kind == "compute"]
+            assert len(compute) == int(calibrated.rate * .2) + int(calibrated.rate * .3)
+            for i, arrival in enumerate(compute):
+                name = c.class_for(profile, i, order)
+                item = inputs[name]
+                assert (arrival.workload_class, arrival.iterations, arrival.operand, arrival.payload_size, arrival.expected) == (
+                    name, item.iterations, item.operand, item.payload_size, item.expected)
+    for override in ({"smoke": False}, {"deployment": "compose"}, {"envelope": "primary"}):
+        with pytest.raises(ValueError):
+            ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **(options | override))
+    mismatched = output / "rates/input-workloads.json"
+    original = mismatched.read_bytes()
+    mismatched.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **options)
+    c.hash_evidence(rates_path.parent)
+    with pytest.raises(ValueError, match="different frozen workload"):
+        ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **options)
+    mismatched.write_bytes(original)
+    # Rehashed yet contradictory summary is still invalid.
+    rates["profiles"]["mixed"]["median_saturated_rate"] += 1
+    c.write_json(rates_path, rates)
+    c.write_json(rates_path.parent / "rates-result.json", rates)
+    c.hash_evidence(rates_path.parent)
+    with pytest.raises(ValueError, match="median mismatch"):
+        ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **options)
     frozen.write_text("{}")
     with pytest.raises(ValueError, match="hash mismatch"):
         c.verify_frozen_evidence(frozen)

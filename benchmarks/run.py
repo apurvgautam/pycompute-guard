@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from benchmarks import inputs as calibrated
+from benchmarks.calibrate import class_for
 from benchmarks.workload import expected_checksum
 
 MODES = ("unmanaged", "bounded", "uvicorn", "protected")
@@ -35,13 +37,26 @@ class Arrival:
     operand: int
     expected: int | None
     abandon_after: float | None
+    workload_class: str | None = None
+    iterations: int | None = None
+    payload_size: int | None = None
 
 
-def make_trace(warmup: float, duration: float, rate: float, seed: int, iterations: int,
-               payload_size: int, abandonment: bool) -> list[Arrival]:
+def arrival_record(arrival: Arrival) -> dict[str, Any]:
+    value = asdict(arrival)
+    if arrival.workload_class is None:
+        for key in ("workload_class", "iterations", "payload_size"):
+            del value[key]
+    return value
+
+
+def make_trace(warmup: float, duration: float, rate: float, seed: int, iterations: int | None,
+               payload_size: int | None, abandonment: bool, *,
+               frozen: calibrated.CalibratedInputs | None = None) -> list[Arrival]:
     """Stratified seeded arrivals; every mode sees identical immutable offsets."""
     rng = random.Random(seed)
     trace: list[Arrival] = []
+    compute_index = 0
     for phase, base, length in (("warmup", 0., warmup), ("measure", warmup, duration)):
         compute_ids = int(rate * length)
         abandons = set(rng.sample(range(compute_ids), compute_ids // 10)) if abandonment else set()
@@ -49,9 +64,20 @@ def make_trace(warmup: float, duration: float, rate: float, seed: int, iteration
             for i in range(int(per_second * length)):
                 offset = base + ((i + rng.random()) if kind == "compute" else (i + .5)) / per_second
                 operand = rng.randrange(65536) if kind == "compute" else 0
-                trace.append(Arrival(f"{phase}{kind}-{i}", phase, kind, offset, operand,
-                                     expected_checksum(iterations, operand, payload_size) if kind == "compute" else None,
-                                     0.05 if kind == "compute" and i in abandons else None))
+                workload_class, n, size = None, None, None
+                expected = None
+                if kind == "compute":
+                    if frozen is not None:
+                        workload_class = class_for(frozen.profile, compute_index, frozen.order)
+                        item = frozen.inputs[workload_class]
+                        operand, n, size, expected = item.operand, item.iterations, item.payload_size, item.expected
+                    else:
+                        assert iterations is not None and payload_size is not None
+                        expected = expected_checksum(iterations, operand, payload_size)
+                    compute_index += 1
+                trace.append(Arrival(f"{phase}{kind}-{i}", phase, kind, offset, operand, expected,
+                                     0.05 if kind == "compute" and i in abandons else None,
+                                     workload_class, n, size))
     return sorted(trace, key=lambda a: a.offset)
 
 
@@ -96,8 +122,11 @@ SERVER_EVENTS = ROUTE_EVENTS | COMPARATOR_EVENTS | BACKEND_EVENTS | {"ready", "c
 
 
 def valid_client_row(row: dict[str, Any]) -> bool:
-    required = set(Arrival.__dataclass_fields__) | {"planned_monotonic", "actual_send_monotonic",
+    calibrated_fields = {"workload_class", "iterations", "payload_size"}
+    required = (set(Arrival.__dataclass_fields__) - calibrated_fields) | {"planned_monotonic", "actual_send_monotonic",
                                                     "terminal_monotonic", "status", "outcome"}
+    if calibrated_fields & row.keys():
+        required |= calibrated_fields
     if not required <= row.keys() or not row.keys() <= required | {"error"}:
         return False
     if "error" in row and not isinstance(row["error"], str):
@@ -106,6 +135,11 @@ def valid_client_row(row: dict[str, Any]) -> bool:
             and row["kind"] in ("light", "compute") and nonnegative_number(row["offset"])
             and nonnegative_int(row["operand"]) and (row["expected"] is None or nonnegative_int(row["expected"]))
             and (row["abandon_after"] is None or nonnegative_number(row["abandon_after"]))
+            and ((row.get("workload_class") is None and row.get("iterations") is None and row.get("payload_size") is None)
+                 or (row["kind"] == "compute" and isinstance(row["workload_class"], str)
+                     and row["workload_class"] in ("short", "primary", "long", "serialization")
+                     and type(row["iterations"]) is int and 1 <= row["iterations"] <= 20_000_000
+                     and type(row["payload_size"]) is int and row["payload_size"] in (0, 65536)))
             and nonnegative_number(row["planned_monotonic"]) and nonnegative_number(row["terminal_monotonic"])
             and (row["actual_send_monotonic"] is None or nonnegative_number(row["actual_send_monotonic"]))
             and (row["status"] is None or type(row["status"]) is int and 100 <= row["status"] <= 599)
@@ -133,6 +167,13 @@ def valid_event(row: dict[str, Any], path: Path) -> bool:
         required.add("checksum")
     if kind == "finished":
         required.add("workload_cpu_ns")
+    if kind in ("route_entered", "started") and any(k in row for k in ("iterations", "operand", "payload_size", "payload_sha256")):
+        required.update(("iterations", "operand", "payload_size", "payload_sha256"))
+        if not (type(row.get("iterations")) is int and 1 <= row["iterations"] <= 20_000_000
+                and type(row.get("operand")) is int and 0 <= row["operand"] <= 65535
+                and type(row.get("payload_size")) is int and row["payload_size"] in (0, 65536)
+                and isinstance(row.get("payload_sha256"), str) and len(row["payload_sha256"]) == 64):
+            return False
     if kind == "route_error":
         required.update(("status", "code"))
     if kind in COMPARATOR_EVENTS:
@@ -262,7 +303,7 @@ def status_outcome(kind: str, response: httpx.Response, expected: int | None) ->
 async def request_one(client: httpx.AsyncClient, arrival: Arrival, origin: float) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     started = loop.time()
-    row = {**asdict(arrival), "planned_monotonic": origin + arrival.offset,
+    row = {**arrival_record(arrival), "planned_monotonic": origin + arrival.offset,
            "actual_send_monotonic": started, "status": None}
     try:
         # A hard end-to-end client deadline, independent of HTTP client's
@@ -367,7 +408,7 @@ async def run_traffic(url: str, trace: list[Arrival], cap: int, output: Path,
                 due = origin + arrival.offset
                 await asyncio.sleep(max(0, due - loop.time()))
                 if len(pending) + uncertain >= cap:
-                    append_json(client_file, {**asdict(arrival), "planned_monotonic": due,
+                    append_json(client_file, {**arrival_record(arrival), "planned_monotonic": due,
                                               "actual_send_monotonic": None, "terminal_monotonic": loop.time(),
                                               "status": None, "outcome": "unsent_safety_cap"})
                     if "safety_cap" not in invalid:
@@ -414,7 +455,7 @@ def reconcile_request(arrival: Arrival, clients: list[dict[str, Any]], events: l
         invalid.append(f"{reason}:{rid}")
 
     for row in clients:
-        if any(row[key] != value for key, value in asdict(arrival).items()):
+        if any(row.get(key) != value for key, value in asdict(arrival).items()):
             flag("client_trace_metadata_mismatch")
         if origin is not None and abs(row["planned_monotonic"] - (origin + arrival.offset)) > 1e-6:
             flag("client_planned_time_mismatch")
@@ -464,6 +505,17 @@ def reconcile_request(arrival: Arrival, clients: list[dict[str, Any]], events: l
         flag("incomplete_or_contradictory_route_events")
     if counts["started"] != counts["finished"] or counts["started"] > 1:
         flag("incomplete_or_duplicate_work")
+    if arrival.workload_class is not None:
+        assert arrival.payload_size is not None
+        expected_input = {"iterations": arrival.iterations, "operand": arrival.operand,
+                          "payload_size": arrival.payload_size,
+                          "payload_sha256": hashlib.sha256(b"\x07" * arrival.payload_size).hexdigest()}
+        for e in by_event["route_entered"] + by_event["started"]:
+            if any(e.get(key) != value for key, value in expected_input.items()):
+                flag("execution_frozen_input_mismatch")
+    elif any({"iterations", "operand", "payload_size", "payload_sha256"} & e.keys()
+             for e in by_event["route_entered"] + by_event["started"]):
+        flag("unexpected_calibrated_input_observation")
     for e in by_event["finished"] + by_event["route_returned"]:
         if e["checksum"] != arrival.expected:
             flag("execution_incorrect_checksum")
@@ -961,6 +1013,26 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
                 invalid.append("incorrect_checksum")
             if unknown or starts != finishes:
                 invalid.append("unresolved_work_observations")
+    report["workload_classes"] = {}
+    for name in sorted({a.workload_class or "exploratory" for a in trace if a.kind == "compute"}):
+        arrivals = [a for a in trace if a.kind == "compute" and a.phase == "measure" and (a.workload_class or "exploratory") == name]
+        selected = [by_id[a.id][0] for a in arrivals if len(by_id[a.id]) == 1]
+        sent = [r for r in selected if r["actual_send_monotonic"] is not None]
+        outcomes = Counter(r["outcome"] for r in selected)
+        finished = sum(e["event"] == "finished" for a in arrivals for e in ledger[a.id])
+        latencies = {outcome: {"from_planned_ms": distribution([(r["terminal_monotonic"] - r["planned_monotonic"]) * 1000 for r in sent if r["outcome"] == outcome]),
+                               "from_send_ms": distribution([(r["terminal_monotonic"] - r["actual_send_monotonic"]) * 1000 for r in sent if r["outcome"] == outcome])}
+                     for outcome in outcomes}
+        report["workload_classes"][name] = {"offered": len(arrivals), "sent": len(sent),
+            "missing_or_duplicate_records": len(arrivals) - len(selected), "outcomes": outcomes,
+            "outcome_fractions_of_offered": {k: v / len(arrivals) for k, v in outcomes.items()},
+            "correct_success_samples": outcomes["correct_success"],
+            "correct_goodput_per_second": outcomes["correct_success"] / duration,
+            "actual_worker_started": sum(e["event"] == "started" for a in arrivals for e in ledger[a.id]),
+            "actual_worker_finished": finished, "execution_throughput_per_second_including_drain": finished / duration,
+            "latency_by_outcome": latencies}
+        if not arrivals:
+            invalid.append(f"no_measure_arrivals_for_workload_class:{name}")
     resources = read_jsonl(output / "resources.jsonl", invalid)
     drain_resources = read_jsonl(output / "drain-resources.jsonl", invalid)
     measured = [s for s in resources if timing.get("measurement_start", math.inf) <= s["monotonic"] <= timing.get("measurement_end", -math.inf)]
@@ -1018,11 +1090,17 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
     return report
 
 
-async def trial(args: argparse.Namespace, mode: str, output: Path, trace: list[Arrival]) -> dict[str, Any]:
+async def trial(args: argparse.Namespace, mode: str, output: Path, trace: list[Arrival], *,
+                trace_sha256: str | None = None) -> dict[str, Any]:
     output.mkdir()
     command = [sys.executable, "-m", "benchmarks.server", "--mode", mode, "--output", str(output),
-               "--slots", str(args.slots), "--queue", str(args.queue), "--iterations", str(args.iterations),
-               "--payload-size", str(args.payload_size)]
+               "--slots", str(args.slots), "--queue", str(args.queue)]
+    if getattr(args, "workloads", None) is not None:
+        trace_path = output.parent / "trace.json"
+        assert trace_sha256 is not None
+        command.extend(("--calibrated-trace", str(trace_path), "--trace-sha256", trace_sha256))
+    else:
+        command.extend(("--iterations", str(args.iterations), "--payload-size", str(args.payload_size)))
     if args.policy_off:
         command.append("--policy-off")
     write_json(output / "launch.json", {"command": command, "started_at_unix": time.time()})
@@ -1090,28 +1168,56 @@ def parse() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, required=True, help="new evidence directory")
     p.add_argument("--smoke", action="store_true", help="fixed short non-acceptance local run")
-    p.add_argument("--slots", type=int, default=1)
-    p.add_argument("--queue", type=int, default=2)
-    p.add_argument("--iterations", type=int, default=100000)
-    p.add_argument("--rate", type=float, default=20.0, help="offered compute requests/s, not calibrated R")
+    p.add_argument("--slots", type=int, default=None)
+    p.add_argument("--queue", type=int)
+    p.add_argument("--iterations", type=int)
+    p.add_argument("--rate", type=float, help="exploratory offered compute requests/s, not calibrated R")
     p.add_argument("--warmup", type=float, default=1.0)
     p.add_argument("--duration", type=float, default=3.0)
     p.add_argument("--drain", type=float, default=20.0)
     p.add_argument("--seed", type=int, default=3457)
     p.add_argument("--cap", type=int, default=256, help="outstanding client + unresolved transport safety cap")
-    p.add_argument("--payload-size", type=int, choices=(0, 65536), default=0)
+    p.add_argument("--payload-size", type=int, choices=(0, 65536))
+    p.add_argument("--workloads", type=Path, help="original frozen workloads.json")
+    p.add_argument("--rates", type=Path, help="original frozen rates.json")
+    p.add_argument("--profile", choices=("short", "primary", "long", "mixed", "serialization"))
+    p.add_argument("--deployment", choices=calibrated.DEPLOYMENTS)
+    p.add_argument("--envelope", choices=calibrated.ENVELOPES)
+    p.add_argument("--rate-multiplier", type=float, choices=calibrated.MULTIPLIERS)
+    p.add_argument("--calibration-smoke", action="store_true", help="explicitly allow smoke calibration artifacts (not reference)")
     p.add_argument("--policy-off", action="store_true")
     p.add_argument("--abandonment", action="store_true", help="select floor(10%%) of compute calls per phase, 50ms client timeout")
     args = p.parse_args()
-    if args.smoke:
-        args.slots, args.queue, args.iterations, args.rate, args.warmup, args.duration = 1, 2, 100000, 20., 1., 3.
+    selection = (args.workloads, args.rates, args.profile, args.deployment, args.envelope, args.rate_multiplier)
+    if any(v is not None for v in selection) or args.calibration_smoke:
+        if not all(v is not None for v in selection):
+            p.error("calibrated mode requires --workloads, --rates, --profile, --deployment, --envelope and --rate-multiplier")
+        if args.smoke or any(v is not None for v in (args.iterations, args.payload_size, args.rate)):
+            p.error("calibrated inputs cannot be combined with --smoke or manual iterations, payload or rate")
+        try:
+            frozen = load_inputs(args)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, AttributeError) as exc:
+            p.error(f"invalid calibrated inputs: {exc}")
+        if ((args.slots is not None and args.slots != frozen.slots)
+                or (args.queue is not None and args.queue != frozen.queue)):
+            p.error("explicit slots/queue mismatch frozen rate calibration")
+        args.slots, args.queue, args.rate = frozen.slots, frozen.queue, frozen.rate
+    else:
+        for name, default in (("slots", 1), ("queue", 2), ("iterations", 100000), ("rate", 20.), ("payload_size", 0)):
+            if getattr(args, name) is None:
+                setattr(args, name, default)
+        if args.smoke:
+            args.slots, args.queue, args.iterations, args.rate, args.warmup, args.duration = 1, 2, 100000, 20., 1., 3.
     for value, minimum, maximum, label in ((args.slots, 1, 4, "slots"), (args.queue, 0, 32, "queue"),
-                                            (args.iterations, 1, 20_000_000, "iterations"),
                                             (args.rate, .1, 500., "rate"), (args.warmup, 0., 60., "warmup"),
                                             (args.duration, 1., 1800., "duration"), (args.drain, 1., 120., "drain"),
                                             (args.cap, 1, 512, "cap")):
         if not minimum <= value <= maximum:
             p.error(f"{label} must be between {minimum} and {maximum}")
+    if args.iterations is not None and not 1 <= args.iterations <= 20_000_000:
+        p.error("iterations must be between 1 and 20000000")
+    if args.profile is not None and int(args.rate * args.duration) < (2 if args.profile == "mixed" else 1):
+        p.error("measurement must offer at least one call to each frozen workload class")
     if (args.rate + 10) * (args.warmup + args.duration) > 100_000:
         p.error("trace exceeds 100,000 arrival safety ceiling")
     if args.output.exists():
@@ -1121,19 +1227,32 @@ def parse() -> argparse.Namespace:
     return args
 
 
+def load_inputs(args: argparse.Namespace) -> calibrated.CalibratedInputs:
+    return calibrated.load(args.workloads, args.rates, profile=args.profile, deployment=args.deployment,
+                           envelope=args.envelope, multiplier=args.rate_multiplier, smoke=args.calibration_smoke)
+
+
 async def run(args: argparse.Namespace) -> None:
     import psutil
 
     output = args.output.resolve()
+    frozen = load_inputs(args) if getattr(args, "workloads", None) is not None else None
+    if frozen is not None and (args.rate != frozen.rate or args.slots != frozen.slots or args.queue != frozen.queue):
+        raise ValueError("calibrated inputs changed after argument validation")
     output.mkdir(parents=True)
+    if frozen is not None:
+        for name, content in frozen.snapshots.items():
+            path = output / "calibration-inputs" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
     trace = make_trace(args.warmup, args.duration, args.rate, args.seed, args.iterations,
-                       args.payload_size, args.abandonment)
-    write_json(output / "trace.json", [asdict(a) for a in trace])
+                       args.payload_size, args.abandonment, frozen=frozen)
+    write_json(output / "trace.json", [arrival_record(a) for a in trace])
     order = list(MODES)
     random.Random(args.seed).shuffle(order)
     git = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
     git_status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
-    metadata = {"schema_version": 5, "purpose": "local smoke/descriptive; not reference acceptance",
+    metadata = {"schema_version": 6, "purpose": "local smoke/descriptive; not reference acceptance",
                 "settings": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 "python": sys.version, "platform": platform.platform(), "machine": platform.machine(),
                 "cpu_logical": os.cpu_count(), "host_memory_bytes": psutil.virtual_memory().total,
@@ -1147,12 +1266,15 @@ async def run(args: argparse.Namespace) -> None:
                 "response_timeout_seconds": None if args.policy_off else 3,
                 "uvicorn_limit_concurrency": args.slots + args.queue,
                 "transport": "localhost h11, one server process, no proxy/retries"}
+    metadata["calibrated_inputs"] = frozen.provenance if frozen is not None else None
+    metadata["trace_sha256"] = hashlib.sha256((output / "trace.json").read_bytes()).hexdigest()
     write_json(output / "manifest.json", metadata)
     comparison = {}
     for mode in order:
-        report = await trial(args, mode, output / mode, trace)
+        report = await trial(args, mode, output / mode, trace, trace_sha256=metadata["trace_sha256"])
         comparison[mode] = {"classes": report["classes"], "invalid_reasons": report["invalid_reasons"],
-                            "execution": report["execution_observations"], "resources": report["resource_observations"]}
+                            "execution": report["execution_observations"], "resources": report["resource_observations"],
+                            "workload_classes": report["workload_classes"]}
         print(f"{mode}: {report['classes']['compute']['outcomes']} invalid={report['invalid_reasons']}", flush=True)
     # Descriptive paired observations only, never a P1-G judgment. Compute
     # ratios only for the explicitly policy-off, no-abandonment condition

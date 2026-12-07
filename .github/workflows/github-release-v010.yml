@@ -1,7 +1,8 @@
-name: Diagnose v0.1.0 draft release (read-only)
+name: Complete verified v0.1.0 draft release 472169044
 
-# Read-only investigation of failed run 47805725589; this workflow must not
-# create, upload, update, delete or publish any release or asset.
+# One-time recovery of the exact empty draft identified by diagnostic run
+# 47806632753; never create, replace or delete a release or asset. Normal
+# source pushes, tag pushes, staging-branch pushes and PRs cannot trigger it.
 on:
   push:
     branches: [main]
@@ -15,36 +16,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  diagnose:
+  publish:
     if: github.repository == 'apurvgautam/pycompute-guard' && github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Use the same repository-owned token permission as the failed run so
-    # drafts, which are not exposed to a read-only public client, are visible.
-    # All release API operations below are GET (or read-only GraphQL queries).
     permissions:
       contents: write
     env:
       GH_REPO: apurvgautam/pycompute-guard
       RELEASE_TAG: v0.1.0
+      RELEASE_ID: '472169044'
+      RELEASE_CREATED_AT: '2026-12-07T10:00:30Z'
+      NOTES_COMMIT: 3e8b53608e6e14e57e2bb6ddb32bdd4e892aad36
       CANDIDATE: f95f5f7611d4b2d4e8e772901954bb86eea3cd59
-      FAILED_RUN_COMMIT: 3e8b53608e6e14e57e2bb6ddb32bdd4e892aad36
+      ASSET_COMMIT: 55ce9693eaeb64034bb27ae8b2ffa417f1831e87
+      ASSET_TREE: 54633ef1c6e23d85ce20e41fc7a233c0f3fa342a
+      WHEEL: pycompute_guard-0.1.0-py3-none-any.whl
+      SDIST: pycompute_guard-0.1.0.tar.gz
+      WHEEL_SHA: 32f459362e6ca024523d7c30f96b820cb4bde2cdca2389edcc0d4a48f6792cda
+      SDIST_SHA: 92aefa326d5c1db5a3af47cbfb18a2aeca002205c7c93d6ef7991fa16efbb4f2
+      WHEEL_SIZE: '35096'
+      SDIST_SIZE: '139664'
       GIT_TERMINAL_PROMPT: '0'
 
     steps:
-      - name: Retrieve the notes sent by the failed workflow
+      - name: Stage the two exact retained files without executing them
         shell: bash
         run: |
           set -euo pipefail
-          dir="$(mktemp -d "$RUNNER_TEMP/pcg-release-diagnostic.XXXXXX")"
-          git init --quiet "$dir/source"
-          git -C "$dir/source" fetch --no-tags --depth=1 https://github.com/apurvgautam/pycompute-guard.git "$FAILED_RUN_COMMIT"
-          test "$(git -C "$dir/source" rev-parse FETCH_HEAD)" = "$FAILED_RUN_COMMIT"
-          git -C "$dir/source" show FETCH_HEAD:docs/github-release-v0.1.0-notes.md > "$dir/notes.md"
+          dir="$(mktemp -d "$RUNNER_TEMP/pcg-release.XXXXXX")"
+          repo="$dir/source"
+          url="https://github.com/apurvgautam/pycompute-guard.git"
+          git init --quiet "$repo"
+          git -C "$repo" fetch --no-tags --depth=1 "$url" "$NOTES_COMMIT"
+          test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$NOTES_COMMIT"
+          git -C "$repo" show FETCH_HEAD:docs/github-release-v0.1.0-notes.md > "$dir/notes.md"
           test -s "$dir/notes.md"
+
+          git -C "$repo" fetch --no-tags --depth=1 "$url" refs/heads/release-assets/v0.1.0
+          test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$ASSET_COMMIT"
+          test "$(git -C "$repo" rev-parse 'FETCH_HEAD^{tree}')" = "$ASSET_TREE"
+          diff -u <(printf '%s\n' "artifacts/$WHEEL" "artifacts/$SDIST") \
+            <(git -C "$repo" ls-tree -r --name-only FETCH_HEAD)
+          git -C "$repo" cat-file blob "FETCH_HEAD:artifacts/$WHEEL" > "$dir/$WHEEL"
+          git -C "$repo" cat-file blob "FETCH_HEAD:artifacts/$SDIST" > "$dir/$SDIST"
+          cd "$dir"
+          printf '%s  %s\n' "$WHEEL_SHA" "$WHEEL" "$SDIST_SHA" "$SDIST" | sha256sum --check --strict
+          test "$(stat -c %s "$WHEEL")" = "$WHEEL_SIZE"
+          test "$(stat -c %s "$SDIST")" = "$SDIST_SIZE"
           printf 'RELEASE_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
 
-      - name: Inspect matching draft or release metadata without modifying it
+      - name: Verify and complete the exact diagnosed empty draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,105 +74,136 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RELEASE_DIR"
-          actual="$(git ls-remote --exit-code --refs https://github.com/apurvgautam/pycompute-guard.git refs/tags/v0.1.0)"
-          if test "$actual" = "$(printf '%s\t%s' "$CANDIDATE" "refs/tags/$RELEASE_TAG")"; then
-            echo 'Existing tag points to the exact verified candidate.'
-          else
-            echo 'Existing tag does not point to the exact verified candidate.'
-          fi
+          id="$RELEASE_ID"
+          echo "Recovery is authorized only for diagnosed draft release ID $id."
+          echo 'A failure stops the workflow; no creation, deletion, replacement or mutation retry.'
 
-          # Print only release metadata and asset metadata, not the body,
-          # token, response headers, full API records or unrelated releases.
+          # Read-only checks may observe stale data. Each check gets at most
+          # three attempts; these retries never wrap POST or PATCH requests.
+          retry_read() {
+            local label="$1" attempt
+            shift
+            for attempt in 1 2 3; do
+              printf '%s: attempt %s/3\n' "$label" "$attempt"
+              if "$@"; then
+                printf '%s: verified\n' "$label"
+                return 0
+              fi
+              if [[ "$attempt" != 3 ]]; then sleep 5; fi
+            done
+            printf '%s: verification failed; stop for manual review.\n' "$label" >&2
+            return 1
+          }
+          check_tag() {
+            local actual
+            actual="$(git ls-remote --exit-code --refs https://github.com/apurvgautam/pycompute-guard.git refs/tags/v0.1.0)" || return 1
+            test "$actual" = "$(printf '%s\t%s' "$CANDIDATE" "refs/tags/$RELEASE_TAG")"
+          }
           summarize_release() {
             jq --rawfile notes notes.md '
-              {id, tag_name, name, draft, prerelease, creator: .author.login, created_at,
-               published_at, target_commitish, exact_notes_match: (.body == $notes),
-               embedded_asset_count: ((.assets // []) | length),
-               embedded_asset_summary_truncated: ((.assets // []) | length > 5),
-               assets: [(.assets // [])[:5][] | {name, digest, size, state}]}'
+              {id, tag_name, name, draft, prerelease, creator: .author.login,
+               created_at, published_at, target_commitish, exact_notes_match: (.body == $notes)}' "$1"
           }
-          inspect_id() {
-            local id="$1"
-            [[ "$id" =~ ^[0-9]+$ ]] || return 1
-            printf 'Inspecting matching release ID %s via direct REST lookup\n' "$id"
-            if gh api --method GET "repos/$GH_REPO/releases/$id" > direct.json; then
-              summarize_release < direct.json
-              if gh api --method GET "repos/$GH_REPO/releases/$id/assets?per_page=100" > assets.json; then
-                jq '{asset_count_on_page: length, possibly_more_pages: (length == 100),
-                  summary_truncated: (length > 5), assets: (.[0:5] | map({name, digest, size, state}))}' assets.json
-              else
-                echo 'Direct asset list unavailable.'
-              fi
-            else
-              echo 'Direct release lookup unavailable.'
-            fi
+          check_metadata_file() {
+            local file="$1" draft="$2"
+            summarize_release "$file" || return 1
+            jq -e --argjson id "$id" --arg tag "$RELEASE_TAG" --argjson draft "$draft" \
+              --arg candidate "$CANDIDATE" --arg created "$RELEASE_CREATED_AT" --rawfile notes notes.md '
+              .id == $id and .tag_name == $tag and .name == $tag and .draft == $draft and
+              .prerelease == false and .author.login == "github-actions[bot]" and
+              .created_at == $created and .target_commitish == $candidate and .body == $notes and
+              (if $draft then .published_at == null else (.published_at | type == "string") end)' "$file"
+          }
+          check_release() {
+            gh api --method GET "repos/$GH_REPO/releases/$id" > release.json || return 1
+            check_metadata_file release.json "$1"
+          }
+          check_unique_release() {
+            gh api --method GET "repos/$GH_REPO/releases?per_page=100" > releases.json || return 1
+            # Fail closed if the bounded page might omit additional releases.
+            jq --arg tag "$RELEASE_TAG" --rawfile notes notes.md '
+              {page_count: length, possibly_more_pages: (length >= 100),
+               matches: ([.[] | select(.tag_name == $tag or .name == $tag or .body == $notes) |
+                {id, tag_name, name, draft}] | .[:5])}' releases.json || return 1
+            jq -e --argjson id "$id" --arg tag "$RELEASE_TAG" --argjson draft "$1" --rawfile notes notes.md '
+              length < 100 and
+              ([.[] | select(.tag_name == $tag or .name == $tag or .body == $notes)] |
+                length == 1 and .[0].id == $id and .[0].tag_name == $tag and .[0].draft == $draft)' releases.json
+          }
+          check_assets_file() {
+            local file="$1" expected="$2"
+            jq '{asset_count_on_page: length, assets: (.[0:5] | map({name, digest, size, state}))}' "$file" || return 1
+            jq -e --arg expected "$expected" --arg wheel "$WHEEL" --arg sdist "$SDIST" \
+              --arg wheel_digest "sha256:$WHEEL_SHA" --arg sdist_digest "sha256:$SDIST_SHA" \
+              --argjson wheel_size "$WHEEL_SIZE" --argjson sdist_size "$SDIST_SIZE" '
+              [{name: $wheel, digest: $wheel_digest, size: $wheel_size, state: "uploaded"},
+               {name: $sdist, digest: $sdist_digest, size: $sdist_size, state: "uploaded"}] as $both |
+              (map({name, digest, size, state}) | sort_by(.name)) ==
+              (if $expected == "empty" then [] elif $expected == "wheel" then $both[:1] else $both end)' "$file"
+          }
+          check_assets() {
+            gh api --method GET "repos/$GH_REPO/releases/$id/assets?per_page=100" > assets.json || return 1
+            check_assets_file assets.json "$1"
+          }
+          # Public requests use no authorization header, so success verifies
+          # visibility outside the repository-owned Actions token.
+          public_get() {
+            curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+              --max-time 30 --location --header "Accept: $3" "$1" --output "$2"
+          }
+          check_public_metadata() {
+            public_get "https://api.github.com/repos/$GH_REPO/releases/tags/$RELEASE_TAG" public-release.json application/vnd.github+json || return 1
+            check_metadata_file public-release.json false || return 1
+            public_get "https://api.github.com/repos/$GH_REPO/releases/$id/assets?per_page=100" public-assets.json application/vnd.github+json || return 1
+            check_assets_file public-assets.json both
+          }
+          check_public_downloads() {
+            mkdir -p public-downloads || return 1
+            public_get "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/$WHEEL" "public-downloads/$WHEEL" application/octet-stream || return 1
+            public_get "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/$SDIST" "public-downloads/$SDIST" application/octet-stream || return 1
+            (cd public-downloads &&
+              printf '%s  %s\n' "$WHEEL_SHA" "$WHEEL" "$SDIST_SHA" "$SDIST" | sha256sum --check --strict &&
+              test "$(stat -c %s "$WHEEL")" = "$WHEEL_SIZE" &&
+              test "$(stat -c %s "$SDIST")" = "$SDIST_SIZE")
           }
 
-          # Repeat bounded GET listings. Matching on title or exact notes in
-          # addition to tag catches a draft whose tag name may differ.
-          : > ids.txt
-          for attempt in 1 2 3; do
-            printf 'REST release listing attempt %s of 3\n' "$attempt"
-            if gh api --method GET "repos/$GH_REPO/releases?per_page=100" > pages.json; then
-              jq '{release_count_on_page: length, possibly_more_pages: (length == 100)}' pages.json
-              jq --arg tag "$RELEASE_TAG" --rawfile notes notes.md '
-                map(select(.tag_name == $tag or .name == $tag or .body == $notes))' pages.json > matches.json
-              jq '{matching_count_on_page: length, summary_truncated: (length > 5)}' matches.json
-              if [[ "$(jq 'length' matches.json)" -gt 5 ]]; then touch too-many-matches; fi
-              jq -c '.[0:5][]' matches.json | while IFS= read -r release; do
-                printf '%s\n' "$release" | summarize_release
-              done
-              jq -r '.[].id | select(type == "number" and . > 0 and . == floor)' matches.json >> ids.txt
-            else
-              echo 'Release listing unavailable.'
-            fi
-            if [[ "$attempt" != 3 ]]; then sleep 5; fi
-          done
+          retry_read 'Exact candidate tag' check_tag
+          retry_read 'Exact diagnosed draft metadata' check_release true
+          retry_read 'Sole matching draft ID' check_unique_release true
+          retry_read 'Draft has no assets' check_assets empty
+          retry_read 'Exact candidate tag before upload' check_tag
 
-          if gh api --method GET "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > by-tag.json; then
-            echo 'Published release lookup by tag:'
-            summarize_release < by-tag.json
-            jq -r '.id | select(type == "number" and . > 0 and . == floor)' by-tag.json >> ids.txt
-          else
-            echo 'No release visible via the REST tag endpoint.'
-          fi
+          # The raw uploads are one attempt each, to the pinned ID only.
+          # An existing asset of the same name causes failure, never overwrite.
+          echo "Uploading verified wheel to draft ID $id (single attempt)."
+          gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$WHEEL" \
+            --header 'Content-Type: application/octet-stream' --input "$WHEEL" > wheel-upload.json
+          jq '{id, name, digest, size, state}' wheel-upload.json
+          retry_read 'Draft contains only the verified wheel' check_assets wheel
+          retry_read 'Exact diagnosed draft metadata before sdist' check_release true
+          retry_read 'Sole matching draft ID before sdist' check_unique_release true
+          retry_read 'Exact candidate tag before sdist' check_tag
+          retry_read 'Confirm only verified wheel immediately before sdist' check_assets wheel
 
-          # If REST listings cannot see any candidates, try a read-only
-          # GraphQL releases query and inspect discovered IDs directly.
-          if [[ ! -s ids.txt ]]; then
-            echo 'Trying read-only GraphQL release listing.'
-            query='query {
-              repository(owner:"apurvgautam",name:"pycompute-guard") {
-                releases(first:100) {
-                  nodes { databaseId tagName name isDraft isPrerelease createdAt author { login } description tagCommit { oid } }
-                  pageInfo { hasNextPage }
-                }
-              }
-            }'
-            if gh api graphql -f query="$query" > graphql.json; then
-              jq '.data.repository.releases | {release_count_on_page: (.nodes | length), possibly_more_pages: .pageInfo.hasNextPage}' graphql.json
-              jq --arg tag "$RELEASE_TAG" --rawfile notes notes.md '
-                [.data.repository.releases.nodes[] |
-                  select(.tagName == $tag or .name == $tag or .description == $notes)] |
-                map({id: .databaseId, tag_name: .tagName, name, draft: .isDraft,
-                  prerelease: .isPrerelease, creator: .author.login, created_at: .createdAt,
-                  tag_commit: .tagCommit.oid, exact_notes_match: (.description == $notes)})' graphql.json > graphql-matches.json
-              jq '{matching_count_on_page: length, summary_truncated: (length > 5), matches: .[0:5]}' graphql-matches.json
-              if [[ "$(jq 'length' graphql-matches.json)" -gt 5 ]]; then touch too-many-matches; fi
-              jq -r '.[].id | select(type == "number" and . > 0 and . == floor)' graphql-matches.json >> ids.txt
-            else
-              echo 'GraphQL release listing unavailable.'
-            fi
-          fi
+          echo "Uploading verified sdist to draft ID $id (single attempt)."
+          gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$SDIST" \
+            --header 'Content-Type: application/octet-stream' --input "$SDIST" > sdist-upload.json
+          jq '{id, name, digest, size, state}' sdist-upload.json
 
-          sort -u ids.txt > unique-ids.txt
-          id_count="$(wc -l < unique-ids.txt)"
-          printf 'Discovered matching ID count across bounded queries: %s\n' "$id_count"
-          if [[ -f too-many-matches || "$id_count" -gt 5 ]]; then
-            echo 'More than five matches; no further ID inspection. Manual review required.'
-          elif [[ -s unique-ids.txt ]]; then
-            while IFS= read -r id; do inspect_id "$id"; done < unique-ids.txt
-          else
-            echo 'No matching release ID found. This does not prove that no draft exists.'
-          fi
-          echo 'Read-only diagnostic complete. No release or asset was modified.'
+          retry_read 'Both exact uploaded files' check_assets both
+          retry_read 'Exact diagnosed draft metadata before publication' check_release true
+          retry_read 'Sole matching draft ID before publication' check_unique_release true
+          retry_read 'Exact candidate tag before publication' check_tag
+          retry_read 'Confirm both verified assets immediately before publication' check_assets both
+
+          echo "Publishing verified draft ID $id (single attempt)."
+          gh api --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false > publication.json
+          check_metadata_file publication.json false
+
+          retry_read 'Published release metadata' check_release false
+          retry_read 'Sole matching published release ID' check_unique_release false
+          retry_read 'Published asset digests and sizes' check_assets both
+          retry_read 'Public release and asset metadata (unauthenticated)' check_public_metadata
+          retry_read 'Public file downloads match retained SHA-256 and size' check_public_downloads
+          retry_read 'Exact candidate tag after publication' check_tag
+          printf 'Verified published GitHub release ID %s: https://github.com/%s/releases/tag/%s\n' "$id" "$GH_REPO" "$RELEASE_TAG"

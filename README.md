@@ -3,9 +3,32 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. This is
-an unpublished `0.1.0` release candidate. The approved
-[MVP scope](docs/design/07-mvp-release-scope.md) is not release authorization;
-the final candidate gate is still pending.
+prepared for a GitHub-only `0.1.0` release. Publication is not yet
+complete; PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
+for the exact candidate and release status.
+
+## Installation
+
+Once the GitHub release and `v0.1.0` tag are published, install the tagged
+source with either pip or uv:
+
+```sh
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+# Or, in a uv-managed project:
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+```
+
+For the FastAPI adapter, request the extra using either tool:
+
+```sh
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+```
+
+These are alternative packaging tools. Installing from GitHub requires Git and
+may require network access to obtain build dependencies and optional packages;
+it does not require a PyPI account. The release will also provide the retained
+wheel and source distribution identified in the publication record.
 
 ## Standalone usage
 
@@ -82,10 +105,9 @@ python -m build
 The base distribution has no third-party runtime dependencies. The `fastapi`
 extra installs the adapter dependency. Packaging tests
 build and install a wheel in clean environments outside the source tree; build
-and extra installation may require network access. A prior revision passed CI
+and extra installation may require network access. The exact candidate passed ordinary CI
 on standard-GIL CPython 3.11–3.14 on native Linux
-x86-64, macOS arm64 and Windows x86-64; the exact candidate must still pass
-the final gate. Docker Desktop Linux aarch64 cgroup v2 has only partial live
+x86-64, macOS arm64 and Windows x86-64. Docker Desktop Linux aarch64 cgroup v2 has only partial live
 evidence for conservative fallback, worker invocation and cleanup; finite
 quota applicability and complete ancestry remain unverified. This is not
 general Docker, cgroup v1 or hybrid certification. The separate Linux

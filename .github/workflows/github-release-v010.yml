@@ -1,0 +1,151 @@
+name: Publish verified GitHub release v0.1.0
+
+# One-time release of the retained, independently verified artifacts. Normal
+# source pushes, tag pushes, staging-branch pushes and PRs cannot trigger it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/github-release-v010.yml
+
+permissions: {}
+
+concurrency:
+  group: github-release-v0.1.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'apurvgautam/pycompute-guard' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: apurvgautam/pycompute-guard
+      RELEASE_TAG: v0.1.0
+      CANDIDATE: f95f5f7611d4b2d4e8e772901954bb86eea3cd59
+      ASSET_COMMIT: 55ce9693eaeb64034bb27ae8b2ffa417f1831e87
+      ASSET_TREE: 54633ef1c6e23d85ce20e41fc7a233c0f3fa342a
+      WHEEL: pycompute_guard-0.1.0-py3-none-any.whl
+      SDIST: pycompute_guard-0.1.0.tar.gz
+      WHEEL_SHA: 32f459362e6ca024523d7c30f96b820cb4bde2cdca2389edcc0d4a48f6792cda
+      SDIST_SHA: 92aefa326d5c1db5a3af47cbfb18a2aeca002205c7c93d6ef7991fa16efbb4f2
+      WHEEL_SIZE: '35096'
+      SDIST_SIZE: '139664'
+      GIT_TERMINAL_PROMPT: '0'
+
+    steps:
+      - name: Stage the two exact retained files without executing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/pcg-release.XXXXXX")"
+          repo="$dir/source"
+          url="https://github.com/apurvgautam/pycompute-guard.git"
+          git init --quiet "$repo"
+          git -C "$repo" fetch --no-tags --depth=1 "$url" "$GITHUB_SHA"
+          test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$repo" show FETCH_HEAD:docs/github-release-v0.1.0-notes.md > "$dir/notes.md"
+          test -s "$dir/notes.md"
+
+          git -C "$repo" fetch --no-tags --depth=1 "$url" refs/heads/release-assets/v0.1.0
+          test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$ASSET_COMMIT"
+          test "$(git -C "$repo" rev-parse 'FETCH_HEAD^{tree}')" = "$ASSET_TREE"
+          diff -u <(printf '%s\n' "artifacts/$WHEEL" "artifacts/$SDIST") \
+            <(git -C "$repo" ls-tree -r --name-only FETCH_HEAD)
+          git -C "$repo" cat-file blob "FETCH_HEAD:artifacts/$WHEEL" > "$dir/$WHEEL"
+          git -C "$repo" cat-file blob "FETCH_HEAD:artifacts/$SDIST" > "$dir/$SDIST"
+          cd "$dir"
+          printf '%s  %s\n' "$WHEEL_SHA" "$WHEEL" "$SDIST_SHA" "$SDIST" | sha256sum --check --strict
+          test "$(stat -c %s "$WHEEL")" = "$WHEEL_SIZE"
+          test "$(stat -c %s "$SDIST")" = "$SDIST_SIZE"
+          printf 'RELEASE_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
+
+      - name: Create, verify, then publish a new draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          cd "$RELEASE_DIR"
+          check_tag() {
+            local actual
+            actual="$(git ls-remote --exit-code --refs https://github.com/apurvgautam/pycompute-guard.git refs/tags/v0.1.0)"
+            test "$actual" = "$(printf '%s\t%s' "$CANDIDATE" "refs/tags/$RELEASE_TAG")"
+          }
+          find_releases() {
+            gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+              jq --arg tag "$RELEASE_TAG" 'flatten | map(select(.tag_name == $tag))'
+          }
+          check_unique_release() {
+            find_releases | jq -e --argjson id "$id" --argjson draft "$1" '
+              length == 1 and .[0].id == $id and .[0].draft == $draft'
+          }
+          list_assets() {
+            gh api --paginate --slurp "repos/$GH_REPO/releases/$id/assets?per_page=100"
+          }
+          check_assets() {
+            list_assets |
+              jq -e --arg wheel "$WHEEL" --arg sdist "$SDIST" \
+                --arg wheel_digest "sha256:$WHEEL_SHA" --arg sdist_digest "sha256:$SDIST_SHA" \
+                --argjson wheel_size "$WHEEL_SIZE" --argjson sdist_size "$SDIST_SIZE" '
+                (flatten | map({name, digest, size, state}) | sort_by(.name)) ==
+                [{name: $wheel, digest: $wheel_digest, size: $wheel_size, state: "uploaded"},
+                 {name: $sdist, digest: $sdist_digest, size: $sdist_size, state: "uploaded"}]'
+          }
+          check_release() {
+            gh api "repos/$GH_REPO/releases/$id" |
+              jq -e --argjson id "$id" --arg tag "$RELEASE_TAG" --argjson draft "$1" --rawfile notes notes.md '
+                .id == $id and .tag_name == $tag and .draft == $draft and
+                .prerelease == false and .name == "v0.1.0" and
+                (.body | rtrimstr("\n")) == ($notes | rtrimstr("\n"))'
+          }
+
+          check_tag
+          # Do not adopt, edit, delete, or overwrite any pre-existing release,
+          # including an incomplete draft from a prior attempt.
+          if ! find_releases | jq -e 'length == 0'; then
+            echo 'Existing release or release-list verification failed; stop for manual review.' >&2
+            exit 1
+          fi
+          # Capture the newly created draft's ID from the create response;
+          # never adopt a release ID resolved from a later tag lookup.
+          id="$(gh api --method POST "repos/$GH_REPO/releases" \
+            -f tag_name="$RELEASE_TAG" -f target_commitish="$CANDIDATE" \
+            -f name="$RELEASE_TAG" -F body=@notes.md -F draft=true -F prerelease=false |
+            jq -er '.id | select(type == "number" and . > 0 and . == floor)')"
+          check_unique_release true
+          check_release true
+          list_assets | jq -e '(flatten | length) == 0'
+          check_tag
+
+          # Upload only to the ID returned by create. These fixed filenames
+          # need no URL escaping; --input sends the raw file bytes as the body.
+          gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$WHEEL" \
+            --header 'Content-Type: application/octet-stream' --input "$WHEEL" --silent
+          gh api --method POST "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$SDIST" \
+            --header 'Content-Type: application/octet-stream' --input "$SDIST" --silent
+
+          # A failed verification leaves the new draft unpublished. Verify
+          # sole release identity, exact metadata and GitHub-calculated
+          # digests/size before publishing.
+          check_unique_release true
+          check_release true
+          check_assets
+          check_tag
+          check_unique_release true
+
+          # Publish by the verified release ID, not a newly resolved tag.
+          gh api --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false --silent
+
+          # A post-publish failure requires manual inspection, never a blind
+          # retry, deletion or replacement. Successful completion requires both
+          # matching assets and the candidate's existing tag.
+          check_unique_release false
+          check_release false
+          check_assets
+          check_tag
+          check_unique_release false
+          printf 'Verified published GitHub release: https://github.com/%s/releases/tag/%s\n' "$GH_REPO" "$RELEASE_TAG"

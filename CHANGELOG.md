@@ -1,10 +1,9 @@
 # Changelog
 
-All notable changes will be recorded here. Version `0.1.0` is an unpublished
-release candidate; the final candidate gate is pending and no public release
-is authorized.
+All notable changes will be recorded here. Version `0.1.0` is prepared for an authorized GitHub-only release;
+publication is not yet complete and PyPI publication is deferred.
 
-## Unreleased — 0.1.0 standalone MVP candidate
+## 0.1.0 standalone MVP — GitHub release prepared
 
 - Framework-independent asyncio guard with a spawn-based process pool,
   configurable running and waiting capacity, queue and response deadlines,
@@ -25,9 +24,9 @@ external controls. Cancellation and deadlines are soft; running work can
 outlive a request and shutdown can wait indefinitely for a hung task.
 Only trusted, finite synchronous CPU callables and pickleable arguments and
 results are in scope. Callables must not create detached children or recursively
-invoke the guard; detached work has no cleanup guarantee. A prior revision
-passed native standard-GIL CPython 3.11–3.14 CI on Linux x86-64, macOS arm64
-and Windows x86-64; the final exact-candidate gate remains pending. Docker
+invoke the guard; detached work has no cleanup guarantee. The exact candidate
+passed native standard-GIL CPython 3.11–3.14 ordinary CI on Linux x86-64,
+macOS arm64 and Windows x86-64. Docker
 Desktop Linux aarch64 cgroup v2 has partial conservative fallback evidence
 only, with finite quota applicability and complete ancestry unverified.
 General Docker, cgroup v1 and hybrid environments are not certified. The

@@ -1,0 +1,155 @@
+"""Calibration evidence contracts; no performance threshold in CI."""
+from collections import Counter
+from concurrent.futures import Future
+import hashlib
+import io
+import json
+import os
+from statistics import median
+import subprocess
+import sys
+
+import pytest
+
+from benchmarks import calibrate as c
+from benchmarks.workload import checksum
+
+
+def test_frozen_input_and_mixed_alternation():
+    spec = c.spec("serialization", 123)
+    assert spec.payload_size == 65536
+    assert checksum(spec.iterations, spec.operand, b"\x07" * spec.payload_size) == spec.expected
+    assert c.spec("primary", 123).expected + 7 * 65536 == spec.expected
+    assert [c.class_for("mixed", i, ["short", "long"]) for i in range(6)] == ["short", "long"] * 3
+    assert c.class_for("primary", 3, ["short", "long"]) == "primary"
+
+
+def test_scale_and_target_qualification():
+    assert c.scaled_iterations(200, 20, 100) == 1000
+    assert c.scaled_iterations(1, 1e6, 10) == 1
+    assert c.scaled_iterations(c.MAX_ITERATIONS, .1, 500) == c.MAX_ITERATIONS
+    assert c.target_ok(100, 100)
+    assert not c.target_ok(50, 100)
+    with pytest.raises(ValueError):
+        c.scaled_iterations(100, 0, 10)
+
+
+def test_measure_batch_uses_100_cpu_samples_not_wall_time(monkeypatch):
+    item = c.spec("primary", 100)
+    observed = []
+    clock = iter([0, 1_000_000_000] * c.SAMPLES)
+    monkeypatch.setattr(c.time, "monotonic_ns", lambda: next(clock))
+
+    def fake_submit(executor, supplied):
+        assert supplied == item
+        cpu = (len(observed) + 1) * 1_000_000
+        observed.append(cpu)
+        f = Future()
+        f.set_result(c.Observation(3, 10, cpu + 10, cpu, item.expected))
+        return f
+
+    monkeypatch.setattr(c, "submit", fake_submit)
+    stream = io.StringIO()
+    assert c.measure_batch(None, item, c.SAMPLES, "primary", "final", stream, set()) == 50.5
+    rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert len(rows) == 100
+    assert [row["index"] for row in rows] == list(range(100))
+    assert [row["cpu_ns"] for row in rows] == observed
+
+
+@pytest.mark.parametrize("result", [
+    c.Observation(3, 100, 200, 100, -1),
+    c.Observation(3, 1, 200, 100, c.spec("primary", 1).expected),
+    c.Observation(3, 100, 200, 2_000_000, c.spec("primary", 1).expected),
+])
+def test_invalid_observation_rejected(result):
+    with pytest.raises(ValueError):
+        c.validate_observation(result, c.spec("primary", 1), 10, 200)
+
+
+def test_rate_summary_separates_classes():
+    summary = c.rate_summary(Counter(short=5, long=3), 2_000_000_000)
+    assert summary["correct_completions_per_second"] == 4
+    assert summary["per_class"]["short"]["correct_completions_per_second"] == 2.5
+    assert summary["per_class"]["long"]["correct_completions_per_second"] == 1.5
+
+
+@pytest.mark.skipif(os.name != "posix", reason="local calibration CLI is POSIX-only")
+def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path):
+    """Small workloads, five independent fresh pools per profile; not a CPU target test."""
+    output = tmp_path / "calibration"
+    subprocess.run([sys.executable, "-m", "benchmarks.calibrate", "smoke", "--output", str(output)],
+                   check=True, timeout=90)
+    frozen = output / "workload/workloads.json"
+    inputs, order, data = c.read_frozen(frozen, True)
+    assert data["reference_certified"] is False
+    assert len(data["worker_pids"]) == 1
+    assert len((output / "workload/cpu-samples.jsonl").read_text().splitlines()) == 4 * 5
+    with pytest.raises(ValueError):
+        c.read_frozen(frozen, False)
+    rates = json.loads((output / "rates/rates.json").read_text())
+    assert rates["smoke"] is True and rates["reference_certified"] is False
+    for profile in c.PROFILES:
+        report = rates["profiles"][profile]
+        assert len(report["run_rates"]) == c.REPETITIONS
+        assert report["median_saturated_rate"] == median(report["run_rates"])
+        for i in range(1, c.REPETITIONS + 1):
+            trial = output / "rates" / profile / f"run-{i}"
+            summary = json.loads((trial / "summary.json").read_text())
+            assert summary["valid"] and summary["peak_outstanding"] == 3
+            assert len(summary["warm_worker_pids"]) == 1
+            submitted, finished = {}, set()
+            counted = Counter()
+            for line in (trial / "calls.jsonl").read_text().splitlines():
+                row = json.loads(line)
+                identifier = row["id"]
+                if row["event"] == "submit":
+                    assert identifier == len(submitted)
+                    assert row["class"] == c.class_for(profile, identifier, order)
+                    assert len(submitted) - len(finished) < 3
+                    submitted[identifier] = row
+                else:
+                    assert identifier in submitted and identifier not in finished
+                    finished.add(identifier)
+                    assert row["checksum"] == inputs[row["class"]].expected
+                    assert row["class"] == submitted[identifier]["class"]
+                    assert submitted[identifier]["submitted_ns"] <= row["started_ns"] <= row["finished_ns"] <= row["received_ns"]
+                    if summary["measurement_start_ns"] <= row["received_ns"] < summary["measurement_end_ns"]:
+                        assert row["phase"] == "measure"
+                        counted[row["class"]] += 1
+                    else:
+                        assert row["phase"] != "measure"
+            assert set(submitted) == finished
+            assert sum(counted.values()) == summary["correct_completions"]
+    for directory in (output, output / "workload", output / "rates"):
+        hashes = json.loads((directory / "sha256.json").read_text())
+        assert set(hashes) == {str(p.relative_to(directory)) for p in directory.rglob("*")
+                               if p.is_file() and p != directory / "sha256.json"}
+        assert all(hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest for name, digest in hashes.items())
+    c.verify_frozen_evidence(frozen)
+    frozen.write_text("{}")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        c.verify_frozen_evidence(frozen)
+
+
+def test_rate_stage_invalid_frozen_input_retains_failure(tmp_path):
+    output = tmp_path / "rates"
+    assert not c.rates_stage(output, tmp_path / "missing/workloads.json", True, "native", "constrained")
+    report = json.loads((output / "rates-result.json").read_text())
+    assert not report["valid"] and report["invalid_reasons"]
+    assert not (output / "rates.json").exists()
+    assert (output / "sha256.json").is_file()
+
+
+def test_workload_outside_target_not_frozen(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(c, "pool", lambda _: nullcontext(None))
+    monkeypatch.setattr(c, "pick_iterations", lambda *args: 100)
+    monkeypatch.setattr(c, "measure_batch", lambda *args: 1.0)
+    output = tmp_path / "workload"
+    assert not c.workload_stage(output, False, 42)
+    report = json.loads((output / "workload-result.json").read_text())
+    assert not report["valid"] and len(report["invalid_reasons"]) == 4
+    assert not (output / "workloads.json").exists()
+    assert (output / "sha256.json").is_file()

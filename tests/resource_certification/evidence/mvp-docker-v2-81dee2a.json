@@ -1,0 +1,2215 @@
+{
+  "candidate_unchanged_during_run": true,
+  "cases": [
+    {
+      "cleanup": true,
+      "container_security_config": {
+        "cap_drop": [
+          "ALL"
+        ],
+        "mount_destinations": [
+          "/candidate-src",
+          "/probe.py"
+        ],
+        "network_mode": "none",
+        "privileged": false,
+        "read_only": true,
+        "runtime": "runc",
+        "user": "65534:65534"
+      },
+      "create_exit_code": 0,
+      "exit_code": 2,
+      "name": "fractional",
+      "probe": {
+        "checks": [
+          {
+            "name": "non_root",
+            "status": "pass"
+          },
+          {
+            "name": "no_effective_capabilities",
+            "status": "pass"
+          },
+          {
+            "name": "no_standard_daemon_socket",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_host_environment",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_executable",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_privileges",
+            "status": "pass"
+          },
+          {
+            "name": "supported_standard_gil_cpython",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_affinity_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "proc_status_affinity_corroborates_kernel_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "cpu_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "cpuset_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "memory_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "requested_controller_version",
+            "status": "pass"
+          },
+          {
+            "name": "controller_effective_cpuset_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_quota_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_period_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_memory_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "finite_quota_applicability_established",
+            "status": "blocked"
+          },
+          {
+            "name": "inspection_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "manual_override_above_affinity_rejected",
+            "status": "pass"
+          },
+          {
+            "name": "manual_override_respects_verified_bounds",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "guard_ready_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "initial_worker_probed_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "actual_control_lane_context_matches",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_is_child_process",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_context_matches_launcher",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_scheduling",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_quotas",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "guard_closed",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_active_pool_children",
+            "status": "pass"
+          },
+          {
+            "name": "sampled_worker_process_gone",
+            "status": "pass"
+          }
+        ],
+        "independent_expected": {
+          "affinity_count": 2,
+          "effective_memory_bytes": 536870912,
+          "fair_class_evidence": false,
+          "finite_quota_applicable": false,
+          "global_ancestry_certified": false,
+          "memory_ceiling_bytes": 536870912,
+          "verified_kernel_quota_maximum": null,
+          "visible_quota_ratio": "3/2"
+        },
+        "inspection": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "inspection",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:caller_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "caller_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "not_checked",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 536870912,
+            "headroom_bytes": 515391488,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 536870912,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 21479424
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:caller_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "caller_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unknown",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unknown",
+              "value": 1.5
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 515391488
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 536870912
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 21479424
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:10.934623+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 0,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": []
+          },
+          "worker_verification": "not_checked"
+        },
+        "kernel_files_before": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "150000 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "21217280",
+                  "memory.max": "536870912"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        },
+        "launcher_context_check": {
+          "all_match": true,
+          "app_thread_count": 4
+        },
+        "runtime": {
+          "architecture": "aarch64",
+          "implementation": "CPython",
+          "kernel": "6.12.76-linuxkit",
+          "python": "3.12.15"
+        },
+        "startup_before_user_task": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "startup",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "launcher_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "verified",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 536870912,
+            "headroom_bytes": 515129344,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 536870912,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 21741568
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "launcher_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unknown",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unknown",
+              "value": 1.5
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 515129344
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 536870912
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 21741568
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:10.937788+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 1,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": [
+              "worker_context_incomplete"
+            ]
+          },
+          "worker_verification": "partial"
+        },
+        "verdict": "blocked",
+        "worker_kernel_files": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "150000 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "51924992",
+                  "memory.max": "536870912"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        }
+      },
+      "requested": {
+        "cpuset": "0,1",
+        "memory_bytes": 536870912,
+        "period_us": 100000,
+        "quota_us": 150000
+      },
+      "verdict": "blocked"
+    },
+    {
+      "cleanup": true,
+      "container_security_config": {
+        "cap_drop": [
+          "ALL"
+        ],
+        "mount_destinations": [
+          "/candidate-src",
+          "/probe.py"
+        ],
+        "network_mode": "none",
+        "privileged": false,
+        "read_only": true,
+        "runtime": "runc",
+        "user": "65534:65534"
+      },
+      "create_exit_code": 0,
+      "exit_code": 2,
+      "name": "sub_one",
+      "probe": {
+        "checks": [
+          {
+            "name": "non_root",
+            "status": "pass"
+          },
+          {
+            "name": "no_effective_capabilities",
+            "status": "pass"
+          },
+          {
+            "name": "no_standard_daemon_socket",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_host_environment",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_executable",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_privileges",
+            "status": "pass"
+          },
+          {
+            "name": "supported_standard_gil_cpython",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_affinity_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "proc_status_affinity_corroborates_kernel_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "cpu_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "cpuset_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "memory_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "requested_controller_version",
+            "status": "pass"
+          },
+          {
+            "name": "controller_effective_cpuset_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_quota_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_period_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_memory_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "finite_quota_applicability_established",
+            "status": "blocked"
+          },
+          {
+            "name": "inspection_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "manual_override_above_affinity_rejected",
+            "status": "pass"
+          },
+          {
+            "name": "manual_override_respects_verified_bounds",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "guard_ready_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "initial_worker_probed_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "actual_control_lane_context_matches",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_is_child_process",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_context_matches_launcher",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_scheduling",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_quotas",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "guard_closed",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_active_pool_children",
+            "status": "pass"
+          },
+          {
+            "name": "sampled_worker_process_gone",
+            "status": "pass"
+          }
+        ],
+        "independent_expected": {
+          "affinity_count": 2,
+          "effective_memory_bytes": 402653184,
+          "fair_class_evidence": false,
+          "finite_quota_applicable": false,
+          "global_ancestry_certified": false,
+          "memory_ceiling_bytes": 402653184,
+          "verified_kernel_quota_maximum": null,
+          "visible_quota_ratio": "1/2"
+        },
+        "inspection": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "inspection",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:caller_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "caller_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "not_checked",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 402653184,
+            "headroom_bytes": 381919232,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 402653184,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 20733952
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:caller_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "caller_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unknown",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unknown",
+              "value": 0.5
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 381919232
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 402653184
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 20733952
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:12.328502+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 0,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": []
+          },
+          "worker_verification": "not_checked"
+        },
+        "kernel_files_before": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "50000 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "20471808",
+                  "memory.max": "402653184"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        },
+        "launcher_context_check": {
+          "all_match": true,
+          "app_thread_count": 4
+        },
+        "runtime": {
+          "architecture": "aarch64",
+          "implementation": "CPython",
+          "kernel": "6.12.76-linuxkit",
+          "python": "3.12.15"
+        },
+        "startup_before_user_task": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "startup",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "launcher_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "verified",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 402653184,
+            "headroom_bytes": 381657088,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 402653184,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 20996096
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "launcher_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unknown",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unknown",
+              "value": 0.5
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 381657088
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 402653184
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 20996096
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:12.331032+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 1,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": [
+              "worker_context_incomplete"
+            ]
+          },
+          "worker_verification": "partial"
+        },
+        "verdict": "blocked",
+        "worker_kernel_files": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "50000 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "51142656",
+                  "memory.max": "402653184"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        }
+      },
+      "requested": {
+        "cpuset": "0,1",
+        "memory_bytes": 402653184,
+        "period_us": 100000,
+        "quota_us": 50000
+      },
+      "verdict": "blocked"
+    },
+    {
+      "cleanup": true,
+      "container_security_config": {
+        "cap_drop": [
+          "ALL"
+        ],
+        "mount_destinations": [
+          "/candidate-src",
+          "/probe.py"
+        ],
+        "network_mode": "none",
+        "privileged": false,
+        "read_only": true,
+        "runtime": "runc",
+        "user": "65534:65534"
+      },
+      "create_exit_code": 0,
+      "exit_code": 0,
+      "name": "no_quota",
+      "probe": {
+        "checks": [
+          {
+            "name": "non_root",
+            "status": "pass"
+          },
+          {
+            "name": "no_effective_capabilities",
+            "status": "pass"
+          },
+          {
+            "name": "no_standard_daemon_socket",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_host_environment",
+            "status": "pass"
+          },
+          {
+            "name": "no_docker_executable",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_privileges",
+            "status": "pass"
+          },
+          {
+            "name": "supported_standard_gil_cpython",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_affinity_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "proc_status_affinity_corroborates_kernel_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "cpu_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "cpuset_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "memory_normal_domain",
+            "status": "pass"
+          },
+          {
+            "name": "requested_controller_version",
+            "status": "pass"
+          },
+          {
+            "name": "controller_effective_cpuset_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_quota_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_period_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "kernel_leaf_memory_matches_request",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "inspection_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "manual_override_above_affinity_rejected",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_sanitized_diagnostics",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_allowed_count",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_cpu",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_host_memory",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_scheduling_applicability",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_effective_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_does_not_claim_complete_ancestry",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_conservative_auto_budget",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_cpu_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_accepted_quota_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "startup_before_user_task_raw_leaf_quota",
+            "status": "pass"
+          },
+          {
+            "name": "guard_ready_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "initial_worker_probed_before_user_task",
+            "status": "pass"
+          },
+          {
+            "name": "actual_control_lane_context_matches",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_is_child_process",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_context_matches_launcher",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_affinity",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_scheduling",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_quotas",
+            "status": "pass"
+          },
+          {
+            "name": "actual_worker_visible_memory_ceiling",
+            "status": "pass"
+          },
+          {
+            "name": "guard_closed",
+            "status": "pass"
+          },
+          {
+            "name": "no_new_active_pool_children",
+            "status": "pass"
+          },
+          {
+            "name": "sampled_worker_process_gone",
+            "status": "pass"
+          }
+        ],
+        "independent_expected": {
+          "affinity_count": 2,
+          "effective_memory_bytes": 671088640,
+          "fair_class_evidence": false,
+          "finite_quota_applicable": false,
+          "global_ancestry_certified": false,
+          "memory_ceiling_bytes": 671088640,
+          "verified_kernel_quota_maximum": null,
+          "visible_quota_ratio": null
+        },
+        "inspection": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "inspection",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:caller_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "caller_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "not_checked",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 671088640,
+            "headroom_bytes": 650416128,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 671088640,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 20672512
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:caller_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "caller_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unlimited",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unlimited",
+              "value": null
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 650416128
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 671088640
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 20672512
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:13.931475+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 0,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": []
+          },
+          "worker_verification": "not_checked"
+        },
+        "kernel_files_before": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "max 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "20410368",
+                  "memory.max": "671088640"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        },
+        "launcher_context_check": {
+          "all_match": true,
+          "app_thread_count": 4
+        },
+        "runtime": {
+          "architecture": "aarch64",
+          "implementation": "CPython",
+          "kernel": "6.12.76-linuxkit",
+          "python": "3.12.15"
+        },
+        "startup_before_user_task": {
+          "budget": {
+            "max_queue": 2,
+            "max_workers": 1,
+            "queue_origin": "auto",
+            "queue_reason": "twice_workers",
+            "queue_timeout": 1.0,
+            "response_timeout": null,
+            "workers_origin": "auto",
+            "workers_reason": "incomplete_discovery"
+          },
+          "context": "startup",
+          "cpu": {
+            "allowed_count": 2,
+            "bandwidth_scope": "unknown",
+            "complete": false,
+            "effective_ceiling": 2.0,
+            "host_logical_count": 10,
+            "limiting_factors": [
+              "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0"
+            ],
+            "placement_scope": "launcher_thread",
+            "quota_ceiling": null
+          },
+          "launcher_verification": "verified",
+          "memory": {
+            "complete": false,
+            "effective_bytes": 671088640,
+            "headroom_bytes": 650153984,
+            "host_total_bytes": 8321712128,
+            "limit_bytes": 671088640,
+            "limiting_factors": [
+              "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0"
+            ],
+            "scope": "memory_domain",
+            "usage_bytes": 20934656
+          },
+          "observations": [
+            {
+              "cgroup": null,
+              "id": "cpu.allowed_count:affinity:launcher_thread:none:0",
+              "key": "cpu.allowed_count",
+              "reason": "allowed_cpu_set",
+              "scope": "launcher_thread",
+              "source": "affinity",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpuset",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.allowed_count:cgroup:visible_controller_ancestry:v2:cpuset:v2_unified:leaf:0:0",
+              "key": "cpu.allowed_count",
+              "reason": "effective_cpuset_intersection",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "known",
+              "value": 2
+            },
+            {
+              "cgroup": null,
+              "id": "cpu.host_logical_count:sysconf:guest_or_host:none:0",
+              "key": "cpu.host_logical_count",
+              "reason": "os_count",
+              "scope": "guest_or_host",
+              "source": "sysconf",
+              "status": "known",
+              "value": 10
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "cpu",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "cpu.quota_ceiling:cgroup:visible_controller_ancestry:v2:cpu:v2_unified:leaf:0:0",
+              "key": "cpu.quota_ceiling",
+              "reason": "quota_unlimited",
+              "scope": "visible_controller_ancestry",
+              "source": "cgroup",
+              "status": "unlimited",
+              "value": null
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.headroom_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.headroom_bytes",
+              "reason": "group_headroom",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 650153984
+            },
+            {
+              "cgroup": null,
+              "id": "memory.host_total_bytes:procfs_or_sysconf:guest_or_host:none:0",
+              "key": "memory.host_total_bytes",
+              "reason": "physical_total",
+              "scope": "guest_or_host",
+              "source": "procfs_or_sysconf",
+              "status": "known",
+              "value": 8321712128
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.limit_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.limit_bytes",
+              "reason": "memory_known",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 671088640
+            },
+            {
+              "cgroup": {
+                "ancestry_complete": false,
+                "controller": "memory",
+                "depth": 0,
+                "hierarchy": "v2_unified",
+                "level": "leaf",
+                "topology": "domain",
+                "version": "v2"
+              },
+              "id": "memory.usage_bytes:cgroup:memory_domain:v2:memory:v2_unified:leaf:0:0",
+              "key": "memory.usage_bytes",
+              "reason": "group_usage",
+              "scope": "memory_domain",
+              "source": "cgroup",
+              "status": "known",
+              "value": 20934656
+            }
+          ],
+          "observed_at": "2026-12-07T08:48:13.933296+00:00",
+          "platform": "linux-aarch64",
+          "warnings": [
+            {
+              "code": "incomplete_discovery",
+              "message": "Effective enforcement is not fully observable; automatic capacity is conservative."
+            }
+          ],
+          "worker_context": {
+            "initial_checked": 1,
+            "launcher_reasons": [],
+            "replacement_checked": 0,
+            "scheduling_applicability": "unknown",
+            "worker_reasons": [
+              "worker_context_incomplete"
+            ]
+          },
+          "worker_verification": "partial"
+        },
+        "verdict": "pass",
+        "worker_kernel_files": {
+          "affinity": [
+            0,
+            1
+          ],
+          "controllers": {
+            "cpu": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpu.max": "max 100000",
+                  "depth": 0
+                }
+              ]
+            },
+            "cpuset": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "cpuset.cpus": "0-1",
+                  "cpuset.cpus.effective": "0-1",
+                  "depth": 0
+                }
+              ]
+            },
+            "memory": {
+              "version": "v2",
+              "visible_files": [
+                {
+                  "cgroup.type": "domain",
+                  "depth": 0,
+                  "memory.current": "51113984",
+                  "memory.max": "671088640"
+                }
+              ]
+            }
+          },
+          "memtotal_bytes": 8321712128,
+          "os_logical_count": 10,
+          "page_size": 4096,
+          "proc_status_allowed_list": "0-1",
+          "scheduling": {
+            "policy": 0,
+            "sched_ext_state": null,
+            "task_ext_enabled": null
+          }
+        }
+      },
+      "requested": {
+        "cpuset": "0,1",
+        "memory_bytes": 671088640,
+        "period_us": 100000,
+        "quota_us": null
+      },
+      "verdict": "pass"
+    }
+  ],
+  "docker": {
+    "architecture": "aarch64",
+    "cgroup_driver": "cgroupfs",
+    "cgroup_version": "2",
+    "cpu_count": 10,
+    "kernel": "6.12.76-linuxkit",
+    "memory_bytes": 8321712128,
+    "operating_system": "Docker Desktop",
+    "runtime": "runc",
+    "server_version": "29.4.3"
+  },
+  "harness_sha256": "7b89f4f1c2f9668bdc244aeeb356b092e827f37b5ed3a64574012c86be888f53",
+  "host": {
+    "architecture": "arm64",
+    "system": "Darwin"
+  },
+  "image": {
+    "architecture": "arm64",
+    "id": "sha256:dddfd7e07f9d15aeeca61529320492139d21cac7f0070c00609243e51e4e0016",
+    "os": "linux"
+  },
+  "matrix_is_full_certification": false,
+  "matrix_verdict": "blocked",
+  "recorded_at_utc": "2026-12-07T08:48:09.855708+00:00",
+  "schema_version": 1,
+  "source_revision": "81dee2ac2cb7aa192771f2c2cb816cd32bd3dc60",
+  "source_sha256": "6bd78c14fbd0fb9fa7496a112f0b4b9df562da3ca4cd06010ca985bd90c20151",
+  "source_tree_dirty": false
+}

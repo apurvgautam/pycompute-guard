@@ -1,0 +1,2 @@
+# Benchmark-only dependency; core package remains dependency-free.
+psutil==7.2.2

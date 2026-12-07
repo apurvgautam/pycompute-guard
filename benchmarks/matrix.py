@@ -298,6 +298,9 @@ def examine_result(path: Path, row: dict[str, Any], plan: dict[str, Any], return
     try:
         inputs.verify_index(path)
         manifest = inputs.read_json(path / "manifest.json")
+        schema = manifest.get("schema_version")
+        if type(schema) is not int or schema not in (6, 7):
+            raise ValueError("unsupported runner manifest schema")
         comparison = inputs.read_json(path / "comparison.json")
         expected_modes = row["mode_order"]
         if manifest["mode_order"] != expected_modes or set(comparison) != set(expected_modes):
@@ -335,6 +338,19 @@ def examine_result(path: Path, row: dict[str, Any], plan: dict[str, Any], return
                 ("execution", "execution_observations"), ("resources", "resource_observations"),
                 ("workload_classes", "workload_classes"),
             )}
+            # The v7 runner adds the protected private trace report to the
+            # projection; comparator modes explicitly record null. Historical
+            # v6 evidence predates the field and uses the original projection.
+            if schema == 7:
+                trace_report = summary["guard_trace"]
+                if (mode == "protected" and not isinstance(trace_report, dict)
+                        or mode != "protected" and trace_report is not None):
+                    cleanup_confirmed = False
+                    reasons.append(f"{mode}:guard_trace_type_mismatch")
+                projection["guard_trace"] = trace_report
+            elif "guard_trace" in summary:
+                cleanup_confirmed = False
+                reasons.append(f"{mode}:unexpected_guard_trace_for_v6")
             # Compare the entire runner-defined projection, including its
             # shape and JSON value types, not just the copied invalid reasons.
             if json_bytes(comparison[mode]) != json_bytes(projection):

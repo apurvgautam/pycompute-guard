@@ -156,7 +156,13 @@ the small smoke blocks. The tool checks candidate source and frozen calibration
 integrity before each invocation and validates the runner's own evidence index,
 manifest settings, mode order, calibration and trace hash, the full copied
 comparison projection against each mode summary, offered counts against
-the plan, and exit-status consistency with invalid reasons.
+the plan, and exit-status consistency with invalid reasons. The copied
+comparison must match the projection for the runner manifest's exact schema:
+historical v6 uses the original five fields; v7 adds `guard_trace` (an object
+for protected, explicitly null for comparator modes). Missing, extra or changed
+projected fields, a wrong trace value type, or missing/unknown runner schema
+block continuation even if files were reindexed. This is a consistency check,
+not independent replay of the private trace.
 Each block's stdout/stderr is retained in a separate log; all raw runner files
 remain under `trials/`, including invalid/censored outcomes. Continuation after
 a locally invalid block is allowed only if cleanup evidence for all modes is

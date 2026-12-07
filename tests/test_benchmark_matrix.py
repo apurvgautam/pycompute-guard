@@ -144,7 +144,7 @@ def test_incomplete_evidence_blocks_continue(tmp_path):
     assert not confirmed and reasons[0].startswith("incomplete_or_invalid_runner_evidence")
 
 
-def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None):
+def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None, schema=6):
     """Minimal complete indexed orchestration fixture; not a benchmark run."""
     path = output / "trials" / row["id"]
     path.mkdir(parents=True)
@@ -159,6 +159,7 @@ def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None):
     )}
     settings.update({key: plan[key] for key in ("deployment", "envelope", "slots", "queue", "calibration_smoke")})
     matrix.write_new(path / "manifest.json", {
+        "schema_version": schema,
         "mode_order": row["mode_order"], "settings": settings, "calibrated_inputs": plan["calibration"],
         "candidate_source_hashes": plan["candidate_source_hashes"],
         "trace_sha256": matrix.digest(path / "trace.json"),
@@ -177,6 +178,12 @@ def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None):
             "workload_classes": {name: {"offered": count} for name, count in counts["measurement_compute_by_class"].items()},
             "trial_timing": {"process_group_gone_observed": True},
         }
+        if schema == 7:
+            # Mirror the trace-enabled runner's protected object and explicit
+            # comparator null, using representative replay fields only.
+            summary["guard_trace"] = {"valid": True, "invalid_reasons": [],
+                                      "observed_event_count": 42,
+                                      "measurement_attempt_counts": {"admitted": 4}} if mode == "protected" else None
         if corrupt == "paired_offered_counts" and mode == row["mode_order"][0]:
             summary["classes"]["compute"]["offered"] += 1
         matrix.write_new(mode_path / "summary.json", summary)
@@ -185,6 +192,8 @@ def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None):
             ("execution", "execution_observations"), ("resources", "resource_observations"),
             ("workload_classes", "workload_classes"),
         )}
+        if schema == 7:
+            comparison[mode]["guard_trace"] = summary["guard_trace"]
         if corrupt in comparison[mode] and mode == row["mode_order"][0]:
             # Mutate the copied projection, not the summary; reindex all files
             # below so a valid checksum index cannot hide this disagreement.
@@ -197,14 +206,15 @@ def write_smoke_evidence(output, row, plan, *, invalid=False, corrupt=None):
     return path
 
 
+@pytest.mark.parametrize("schema", [6, 7])
 @pytest.mark.parametrize("corrupt", ["classes", "invalid_reasons", "execution", "resources",
                                     "workload_classes", "paired_offered_counts"])
-def test_indexed_projection_disagreement_prevents_continuation(tmp_path, monkeypatch, corrupt):
+def test_indexed_projection_disagreement_prevents_continuation(tmp_path, monkeypatch, corrupt, schema):
     plan = matrix.build_plan(frozen(smoke=True), tmp_path, 42, smoke_execution=True)
     matrix.write_new(tmp_path / "plan.json", plan)
     monkeypatch.setattr(matrix, "verify_inputs_and_candidate", lambda plan: None)
     first = plan["blocks"][0]
-    evidence = write_smoke_evidence(tmp_path, first, plan, invalid=True, corrupt=corrupt)
+    evidence = write_smoke_evidence(tmp_path, first, plan, invalid=True, corrupt=corrupt, schema=schema)
     assert inputs.verify_index(evidence)
     reasons, confirmed = matrix.examine_result(evidence, first, plan, 1)
     assert not confirmed
@@ -221,13 +231,14 @@ def test_indexed_projection_disagreement_prevents_continuation(tmp_path, monkeyp
     assert [r["status"] for r in results["blocks"]] == ["INVALID_LOCAL", "NOT_RUN"]
 
 
-def test_indexed_ordinary_invalid_block_cleanup_confirmed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("schema", [6, 7])
+def test_indexed_ordinary_invalid_block_cleanup_confirmed(tmp_path, monkeypatch, schema):
     plan = matrix.build_plan(frozen(smoke=True), tmp_path, 42, smoke_execution=True)
     matrix.write_new(tmp_path / "plan.json", plan)
     monkeypatch.setattr(matrix, "verify_inputs_and_candidate", lambda plan: None)
     first, second = plan["blocks"]
-    evidence = write_smoke_evidence(tmp_path, first, plan, invalid=True)
-    write_smoke_evidence(tmp_path, second, plan)
+    evidence = write_smoke_evidence(tmp_path, first, plan, invalid=True, schema=schema)
+    write_smoke_evidence(tmp_path, second, plan, schema=schema)
     reasons, confirmed = matrix.examine_result(evidence, first, plan, 1)
     assert confirmed and reasons[0] == "runner_exit:1"
     calls = []
@@ -248,3 +259,66 @@ def test_exit_summary_disagreement_prevents_continuation(tmp_path):
     evidence = write_smoke_evidence(tmp_path, row, plan)
     reasons, confirmed = matrix.examine_result(evidence, row, plan, 1)
     assert not confirmed and "runner_exit_summary_mismatch" in reasons
+
+
+@pytest.mark.parametrize("schema,corrupt,expected", [
+    (7, "missing_summary_trace", "incomplete_or_invalid_runner_evidence:KeyError"),
+    (7, "missing_comparison_trace", "protected:comparison_summary_mismatch"),
+    (7, "nested_trace_mismatch", "protected:comparison_summary_mismatch"),
+    (7, "protected_null", "protected:guard_trace_type_mismatch"),
+    (7, "protected_array", "protected:guard_trace_type_mismatch"),
+    (7, "comparator_object", "bounded:guard_trace_type_mismatch"),
+    (6, "unexpected_summary_trace", "protected:unexpected_guard_trace_for_v6"),
+    (6, "unexpected_comparison_trace", "protected:comparison_summary_mismatch"),
+    (6, "missing_schema", "incomplete_or_invalid_runner_evidence:ValueError"),
+    (6, "unknown_schema", "incomplete_or_invalid_runner_evidence:ValueError"),
+    (6, "float_schema", "incomplete_or_invalid_runner_evidence:ValueError"),
+])
+def test_schema_specific_trace_integrity_stops_smoke(tmp_path, monkeypatch, schema, corrupt, expected):
+    plan = matrix.build_plan(frozen(smoke=True), tmp_path, 42, smoke_execution=True)
+    matrix.write_new(tmp_path / "plan.json", plan)
+    first = plan["blocks"][0]
+    path = write_smoke_evidence(tmp_path, first, plan, schema=schema)
+    mode = "bounded" if corrupt == "comparator_object" else "protected"
+    summary_path = path / mode / "summary.json"
+    summary = inputs.read_json(summary_path)
+    comparison_path = path / "comparison.json"
+    comparison = inputs.read_json(comparison_path)
+    manifest_path = path / "manifest.json"
+    manifest = inputs.read_json(manifest_path)
+    if corrupt == "missing_summary_trace":
+        del summary["guard_trace"]
+    elif corrupt == "missing_comparison_trace":
+        del comparison[mode]["guard_trace"]
+    elif corrupt == "nested_trace_mismatch":
+        comparison[mode]["guard_trace"]["measurement_attempt_counts"]["admitted"] += 1
+    elif corrupt in ("protected_null", "protected_array", "comparator_object"):
+        value = {"protected_null": None, "protected_array": [], "comparator_object": {}}[corrupt]
+        summary["guard_trace"] = comparison[mode]["guard_trace"] = value
+    elif corrupt == "unexpected_summary_trace":
+        summary["guard_trace"] = {}
+    elif corrupt == "unexpected_comparison_trace":
+        comparison[mode]["guard_trace"] = {}
+    elif corrupt == "missing_schema":
+        del manifest["schema_version"]
+    elif corrupt == "unknown_schema":
+        manifest["schema_version"] = 8
+    elif corrupt == "float_schema":
+        manifest["schema_version"] = 6.0
+    for target, data in ((summary_path, summary), (comparison_path, comparison), (manifest_path, manifest)):
+        run.write_json(target, data)
+    (path / "sha256.json").unlink()
+    matrix.write_new(path / "sha256.json", {str(p.relative_to(path)): matrix.digest(p)
+                                            for p in path.rglob("*") if p.is_file()})
+    assert inputs.verify_index(path)
+    reasons, safe = matrix.examine_result(path, first, plan, 0)
+    assert not safe and any(reason.startswith(expected) for reason in reasons)
+    monkeypatch.setattr(matrix, "verify_inputs_and_candidate", lambda plan: None)
+    calls = []
+    def launch(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(matrix.subprocess, "run", launch)
+    assert not matrix.execute_smoke(tmp_path, plan)
+    assert len(calls) == 1
+    assert [r["status"] for r in inputs.read_json(tmp_path / "results.json")["blocks"]] == ["INVALID_LOCAL", "NOT_RUN"]

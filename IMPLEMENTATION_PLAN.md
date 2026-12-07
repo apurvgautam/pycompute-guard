@@ -4,7 +4,7 @@ This plan covers Phase 0 through Phase 5 of the pycompute-guard proposal. [CHECK
 
 ## Scope and sequencing
 
-The product is a Python 3.11+ library with a framework-independent core, a CLI, and an optional FastAPI integration. The standalone release manages CPU-bound workloads for one application process per resource budget, with or without Docker. The optional single-server coordinator follows as a separate release. It grants admission permits while applications execute their own workloads. Participating applications must honor both local limits and coordinator limits. Hard CPU and memory enforcement belongs to the operating system. Adaptive policies, observability, and ecosystem expansion follow only after the corresponding safety checks pass.
+The product is a Python 3.11+ library with a framework-independent core, a CLI, and an optional FastAPI integration. The standalone release manages CPU-bound workloads for one application process per resource budget. The approved [v0.1.0 MVP scope amendment](docs/design/07-mvp-release-scope.md) limits initial support to the tested native runtime matrix and conservative resource discovery, with limited actual Docker Desktop v2 evidence only (not general Docker or Linux resource certification). The optional single-server coordinator follows as a separate release. It grants admission permits while applications execute their own workloads. Participating applications must honor both local limits and coordinator limits. Hard CPU and memory enforcement belongs to the operating system. Adaptive policies, observability, and ecosystem expansion follow only after the corresponding safety checks pass.
 
 | Phase | Implementation chat | Verification chat | Assignment rationale |
 | --- | --- | --- | --- |
@@ -74,9 +74,9 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 | Check | Required evidence |
 | --- | --- |
 | Correctness | Run focused tests and related regression suites. For accounting tests, compare recorded queue and slot counts with task or permit events. Require zero oversubscription, double release, or unreconciled capacity leaks in tested transitions |
-| Platform compatibility | Record each supported OS and Python combination from CI. Use dedicated Linux checks for native cgroups and configured Docker limits, and real service processes for shared-mode deployments. Document the combinations actually exercised |
+| Platform compatibility | Record each supported OS and Python combination from CI and document actual verified capabilities. For v0.1.0 use the amended native/fallback scope and limited live Docker cases; retain dedicated Linux native cgroup and Docker certification as a separate pending milestone. Later certified/shared deployments require the original dedicated Linux and real service process checks |
 | Reliability under load | Run contention and fault-injection scenarios as well as a sustained run. Compare before and after task counts, process counts, memory use, and recovery behavior against approved bounds |
-| Reproducible performance | Keep workload inputs, client arrival rates, worker counts, OS limits, and warm-up/measurement windows comparable across baselines. Report accepted, successful, rejected, and timed-out rates separately. Preserve raw results and versions, and report run-to-run spread |
+| Reproducible performance | Keep workload inputs, client arrival rates, worker counts, OS limits, and warm-up/measurement windows comparable across baselines. Report accepted, successful, rejected, and timed-out rates separately. Preserve raw results and versions, and report run-to-run spread. For v0.1.0 local observations are descriptive only; later reference certification retains the original numerical protocol |
 | Release readiness | Rebuild and install the candidate artifacts in a clean environment. Run documented examples, verify version and release notes, and record the tested revision and approval for publication |
 
 ## Phase 0 — Research and technical design
@@ -95,16 +95,20 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 
 **Models:** Sol for implementation. Sol and Terra for the verification responsibilities in the assignment table. **Work:** P1-01 through P1-07.
 
+**2026-12-07 approved scope amendment:** [v0.1.0 MVP release scope](docs/design/07-mvp-release-scope.md) is the controlling Phase 1 release acceptance matrix. The original approved Linux x86-64 production-scale reference protocol and full live Linux resource certification remain a separate future certification track. No correctness or reliability requirements are waived, no reference performance claims are made for the MVP, and no additional infrastructure or publication is authorized by the amendment.
+
 1. Set up the Python package, test and CI tooling, optional FastAPI extra, and supported platform matrix. Implement resource detection and explainable auto defaults with validated manual overrides.
 2. Implement the bounded scheduler and CPU process execution. Define start, admit, queue, dispatch, run, terminal result, and shutdown behavior. Handle saturation, queue timeout, response timeout, executor submission or serialization failures, and pool failure conservatively. Exercise cancellation during queue removal, dispatch, and result delivery.
 3. Add standalone async lifecycle and a FastAPI adapter. Integrate startup and shutdown with the application lifespan. Map overload to HTTP 503, include `Retry-After` when justified, and handle queued and running disconnects. Avoid stealing request-body messages. Ship `inspect` with human-readable diagnostics and an approved machine-readable format.
-4. Verify installation from a built wheel in a clean environment, standalone usage, optional integration, and Docker limits without daemon dependency. Run reproducible single-app baseline and protected benchmarks, including a lightweight endpoint under CPU pressure. Document the single-process budget, serialization constraints, timeout semantics, limits, and operating instructions. Prepare release artifacts.
+4. Verify clean sdist/wheel build and installation, standalone usage, optional integration, and the conservative behavior in the available unprivileged Docker v2 guest without daemon dependency inside the container. Execute the local E13 sustained reliability trials and reproducible exploratory single-app baseline/protected workload reports, including a lightweight endpoint during cold spawn and CPU pressure. Preserve original reference tooling/criteria and blocked results for later certification. Document the native tested matrix, single-process budget, serialization constraints, timeout semantics, limits, and operating instructions; prepare release artifacts without unsupported platform or performance claims.
 
-**Exit gate.** Supported-platform checks pass. Saturation stays within the configured running and waiting bounds and yields the documented errors. After induced races, cancellations, worker failures, and shutdown, accounting matches real work and drains when termination is confirmed. A queued disconnect can prevent dispatch. Running work retains its slot while the client wait is gone. Install and examples pass. Benchmark results satisfy approved criteria and the user authorizes any public release.
+**Exit gate.** The [amended local MVP checks](docs/design/07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g) pass independently on the exact candidate. Require all applicable E01–E13 correctness and repeated/sustained reliability evidence, zero violations of configured running/waiting and backend ownership bounds, accurate documented errors, accounting matching real work, drain/cleanup only on confirmed retirement, reservation retention and closed admissions on unknown retirement, correct disconnect/abandonment ordering and continued accounting of running work after the caller has gone. Require the exact native CI matrix, conservative incomplete-detection and limited live Docker checks, clean artifact/install/example checks and a local descriptive workload report. Original production-scale reference and positive live resource certification remain pending, not passed; their numerical performance thresholds do not determine v0.1.0 acceptance. D-08 separate authorization of the exact version/artifacts is mandatory before any public release.
 
 ## Phase 2 — Shared Coordinator (v0.2.0)
 
 **Models:** Sol for implementation and correctness verification. Terra may verify deployment examples independently. **Work:** P2-01 through P2-07.
+
+The v0.1.0 scope amendment does not modify Phase 2–5 criteria or grant authorization to start them. Before P2-G and reliance on the original Phase 1 reference baseline for later performance gates, complete the deferred reference certification milestone against the [unchanged approved quantitative protocol](docs/design/06-validation-roadmap.md#benchmark-reference-environments), including applicable live resource certification for the reference environments.
 
 1. Finalize protocol, transport, authentication, operator controls, global budget source, termination evidence, and restart recovery. Choose how admissions remain safe when the coordinator runs inside its own cgroup. Review the approved failure model before coding.
 2. Implement registration, instance and permit IDs, global and per-project limits, bounded queues, and simple fair scheduling across eligible projects. Implement idempotent request, grant, completion, and retry behavior. State how the scheduler handles locally saturated clients and how applications balance reservations without starving each other.
@@ -147,9 +151,9 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 
 | ID | Decision | Required by |
 | --- | --- | --- |
-| D-01 | Project and package name, proposed MIT license, and initial platform support | Phase 1 start |
+| D-01 | Project and package name, proposed MIT license, and initial platform support; v0.1.0 matrix amended 2026-12-07 (see scope amendment) | Phase 1 start; amended before release |
 | D-02 | Public API, dependency and executor choices, lifecycle, serialization, and timeout contracts | Phase 1 start |
-| D-03 | Resource detection fallbacks, default budgets, single-process support boundary, CI matrix, and standalone benchmark thresholds | Phase 1 start |
+| D-03 | Resource detection fallbacks, default budgets, single-process support boundary, CI matrix, and standalone benchmark thresholds; local MVP release scope amended 2026-12-07, original quantitative criteria retained for future certification | Phase 1 start; amended before release |
 | D-04 | Coordinator transport, trust model, identity, budget source, durable or conservative restart recovery, and shared benchmark thresholds | Phase 2 implementation |
 | D-05 | Fairness targets, adaptive policy bounds, memory estimates, and multi-worker support claims | Phase 3 implementation |
 | D-06 | Metrics contract, overhead bounds, and any optional dashboard scope | Phase 4 implementation |

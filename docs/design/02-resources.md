@@ -2,6 +2,15 @@
 
 **Status:** proposed, 2026-12-04; baseline `b0aacce`. Covers proposal deliverables 1 (technical feasibility), 10 (resource detection), and 11 (Docker/native strategy), and informs P1-01, P1-02, P1-06 and D-01/D-03. No implementation or platform certification is asserted.
 
+**v0.1.0 scope amendment (2026-12-07):** The approved [MVP release scope](07-mvp-release-scope.md)
+narrows initial runtime support to the tested native standard-GIL
+matrix, conservative incomplete detection and limited actual Docker
+Desktop v2 guest evidence. The broader resource matrix and live
+certification test inventory below remain pending certification
+targets, not v0.1.0 platform support claims. Resource policy,
+deterministic fixtures, manual validation, startup/worker safety and
+fail-closed rules are unchanged.
+
 ## 1. Feasibility and release boundary
 
 A Python 3.11+ standalone guard can execute explicitly submitted CPU-bound callables in an application-owned process pool, bounding admission and waiting without infrastructure services. This is feasible using the standard library: process pools, synchronization primitives, filesystem reads and platform-specific read-only native APIs. See [Python 3.11 process pools](https://docs.python.org/3.11/library/concurrent.futures.html#processpoolexecutor). Pass an explicit worker count rather than relying on Python-version-dependent executor defaults. Process execution, serialization and shutdown contracts belong to the standalone architecture design.
@@ -95,6 +104,16 @@ Docker Linux resource settings are already translated by the runtime into Linux 
 
 ## 8. Proposed support and verification matrix (D-01/D-03)
 
+**Original certification target (retained):** See the approved
+[v0.1.0 support and evidence boundary](07-mvp-release-scope.md#1-tested-capability-and-platform-boundary)
+for the narrower initial release. The following matrix and real
+Linux cases are retained for future full live certification;
+deterministic fixtures and safe conservative resource behavior
+remain required for the MVP. A partial readback or a fixture is not
+a live certification PASS, and positive quota applicability,
+complete ancestry, native constrained Linux x86-64 and live
+v1/hybrid/Docker x86-64 certification remain open.
+
 Release claims contingent on actual tests: CPython standard GIL builds 3.11–3.14 (test each minor; later versions require separate verification); mainstream 64-bit only initially. Platform architectures listed are proposed, not presently certified.
 
 | Environment | Proposed Phase 1 scope / required evidence |
@@ -106,7 +125,7 @@ Release claims contingent on actual tests: CPython standard GIL builds 3.11–3.
 | Windows x86-64 native | Host/affinity fallback and native worker/lifecycle/clean install per supported Python minor |
 | Linux arm64, Intel macOS, Windows ARM, >64-CPU Windows group-aware topology, Windows containers, other interpreters, free-threaded builds | Not claimed initially; fixture coverage does not establish support; add only after actual verification and approval |
 
-CI should separate fast deterministic cross-platform parser tests from Linux-specific integration runners; Docker and v1/hybrid testing need explicitly provisioned infrastructure. Failure to obtain a claimed matrix environment blocks release or requires an approved narrowing, not a skipped green job.
+CI should separate fast deterministic cross-platform parser tests from Linux-specific integration runners; Docker and v1/hybrid testing need explicitly provisioned infrastructure. Failure to obtain a claimed matrix environment blocks that claim or requires an approved narrowing, not a skipped green job. The v0.1.0 narrowing is recorded in the linked scope amendment; it does not make the deferred certification environments pass.
 
 P1-02/P1-06 acceptance test inventory (derive independent expectations before checking output):
 

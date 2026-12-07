@@ -2,6 +2,20 @@
 
 **Status:** Phase 0 candidate, 2026-12-04, baseline `fa23177`; revised against accepted P0-02 `3217b0a` and P0-04 `2ad7d54`. Covers P0-06 / proposal deliverables 17 (roadmap), 18 (test and benchmark strategy), 19 (measurable success criteria), and 20 (decisions). All numbers below are proposed acceptance thresholds for approval **before** acceptance measurements, not measured results, capacity guarantees, or claims of superiority. The [implementation plan](../../IMPLEMENTATION_PLAN.md) and [checklist](../../CHECKLIST.md) govern phase ordering, independent verification and status.
 
+**Phase 1 release amendment (2026-12-07):** The approved
+[v0.1.0 MVP release scope](07-mvp-release-scope.md) is controlling for
+the initial release gate. Native runtime/clean-install tests,
+deterministic resource fixtures, limited real Docker Desktop v2
+conservative fallback evidence, all E01–E13 correctness and repeated/
+sustained reliability remain required. Local workload measurements
+are descriptive. The original live resource certification matrix,
+reference environment, protocol, lane definitions and quantitative
+Phase 1 benchmark criteria below remain intact as a separate future
+certification/research track, **not passed or waived as certifications**.
+No Phase 2–5 thresholds have changed; complete the deferred reference
+certification before P2-G and reliance on that baseline. D-08 remains
+separate before publication.
+
 ## 1. Scope and dependency order (17)
 
 One application process per budget in standalone; a shared single-host coordinator grants admission permits but does not execute jobs. OS controls enforce hard resource limits. No implicit workload classification, external broker requirement, hard per-call termination or automatic performance improvement. See [ecosystem](01-ecosystem.md) and [execution](03-execution.md).
@@ -9,7 +23,8 @@ One application process per budget in standalone; a shared single-host coordinat
 | Phase / release | Delivery order and internal dependencies | Required exit evidence |
 | --- | --- | --- |
 | 0 / design | P0-01 and P0-03 accepted design inputs → align P0-02, P0-04, P0-05 and P0-06; P0-05 needs the resource/execution contracts and any shared API implications | P0-G: all 20 deliverables mapped to independently reviewed documents, D-01/02/03 approved, remaining shared questions owned and dated; standalone API implications resolved before shipping |
-| 1 / v0.1.0 | P1-01 package/toolchain and P1-02 detection → P1-03 scheduler/pool → P1-04 ownership and lifecycle → P1-05 FastAPI; P1-06 diagnostics after detection and applicable API decisions; P1-07 after all runtime slices | P1-G: platform, bounded execution, lifecycle, installation, single-app benchmark, documentation and release checks |
+| 1 / v0.1.0 | P1-01 package/toolchain and P1-02 detection → P1-03 scheduler/pool → P1-04 ownership and lifecycle → P1-05 FastAPI; P1-06 diagnostics after detection and applicable API decisions; P1-07 after all runtime slices | P1-G: [amended local MVP platform/fallback, bounded execution, lifecycle, reliability, installation, descriptive single-app workload evidence, documentation and release checks](07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g) |
+| Deferred reference certification milestone | Preserve partial/blocked evidence; provision independently verified real resource and reference environments only with appropriate approval; complete the original live tests and fixed measurement protocol below | Required before broadening affected support or relying on reference claims, and before P2-G; not v0.1.0 acceptance or implicitly passed |
 | 2 / v0.2.0 | P2-01 approved protocol, D-04 → P2-02 identity/lifecycle → P2-03 accounting and scheduling → P2-04 reconciliation; P2-05 examples after stable contracts; P2-06 benchmark after integration → P2-07 release | P2-G: native/container/hybrid, accounting through failures, authentication, fairness, six-mode comparison and operator recovery |
 | 3 / v0.3.0 | P3-01 D-05 and fairness design → P3-02 memory/pressure inputs → P3-03 adaptation; P3-04 multi-worker recovery after shared reconciliation and relevant policy contracts; P3-05 combined evidence | P3-G: weighted scheduling, pressure and churn, new matrix and benchmarks |
 | 4 / v0.4.0 | P4-01 D-06 and telemetry schema → P4-02 optional instrumentation and P4-03 diagnostics in disjoint scopes once schema stable → P4-04 verification | P4-G: event accuracy, permissions, stable output, bounded overhead and optional dependency isolation |
@@ -31,6 +46,15 @@ After P0-05 is fixed and the accepted designs are reconciled, re-review this doc
 
 ### Matrix and test layers
 
+For v0.1.0 the amended matrix in [§1](07-mvp-release-scope.md#1-tested-capability-and-platform-boundary)
+requires exact-candidate native standard-GIL CI, the available
+conservative Docker v2 guest cases and deterministic resource tests.
+The Linux resource row below is the retained original live
+certification inventory, not a full v0.1.0 release requirement.
+All correctness and reliability test layers apply within the amended
+scope, including the local sustained trials and unchanged repetitions
+listed in the amendment.
+
 Proposed minimum core CI: standard-GIL CPython 3.11, 3.12, 3.13 and 3.14 on Linux x86-64, macOS arm64 and Windows x86-64, subject to D-01/D-03 and dependency feasibility. Claim only explicitly exercised OS/architecture/Python combinations. If a proposed combination cannot be exercised, mark BLOCKED for support or obtain approval for narrower scope. No implicit alternative interpreter, start-method or CPU architecture support. Test wheels on the same matrix; core-only and FastAPI-extra installations independently, with one server worker and spawn. Test supported dependency bounds and locked representative versions; record exact Python patch, OS/kernel, executor, ASGI/server and dependency versions.
 
 | Layer | Required execution and oracle |
@@ -48,9 +72,21 @@ For Phase 2, execute every C01–C12 acceptance case in [coordinator §9](04-coo
 
 ### Benchmark reference environments
 
+Deferred for the v0.1.0 release, retained unchanged for future
+certification and subsequent phase comparisons. Local Mac, Docker
+Desktop aarch64 VM and ordinary hosted CI runs are not valid reference
+hosts; their results cannot pass any of the following reference
+gates.
+
 Use dedicated, otherwise idle Linux x86-64 hosts/VMs (not noisy general CI runners), minimum 8 logical CPUs and 16 GiB RAM, fixed CPU topology; isolate load generation on separate machine or dedicated cores outside app envelope. Primary comparison: one common app envelope of four logical CPUs (same affinity, quota equivalent to four CPUs, memory hard limit 4 GiB) plus reserved load-generator capacity. Secondary constrained envelope: two CPUs/2 GiB, plus separate fractional-quota experiment (1.5 CPUs), using approved integer slot policy or explicit validated override. Reference four-CPU lane uses S=3 to leave CPU headroom, Q=6 for single app; these are test settings, not default recommendations. Shared primary reference uses global G=3 (operator-supplied), local S_i=3 and Q_i=6 where credible E≥3, with one app process per project; fixed-quota modes instead use S_i=1 and Q_i=2 as below. Set P_p=G, I_p=1, L_i=S_i, B_i=S_i, B_p=B_i and B=sum B_i; validate all bounds before pool startup. Narrow constrained lane G=1, S_i=1, Q_i=2, same rules for other budgets; no manually oversized pool. If discovery cannot establish expected launch context/budget, fail the setup rather than treating an invalid configuration as comparable. For OS-only shared conditions, the common parent envelope is unchanged, with child settings as specified below. Coordinator overhead belongs inside the same common envelope for coordinator modes; it must not infer the whole app budget from its own cgroup. Record physical topology/SMT, governors, frequency, kernel, cgroup paths/limits/weights, CPU throttle counters, affinity, container/runtime versions, memory/swap, network/loopback choice, transport, PID counts and any other processes; configure single-threaded numeric libraries and no detached subprocesses. Compare native and Compose separately, never pool results; run hybrid parity and at least one complete six-condition reference block in native and Compose, plus hybrid on shared modes.
 
 ## 3. Reproducible workload and measurement protocol (18)
+
+The following is the retained original **reference** protocol. The
+v0.1.0 local descriptive workload and sustained reliability evidence
+follow the separate amended method in [07](07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g).
+They do not substitute for any of the following calibration,
+environment, repetition or performance-certification requirements.
 
 Use a common importable synchronous pure-Python CPU callable, e.g. deterministic integer arithmetic loop with fixed iterations and checksum; verify identical result per input. Separate profiles: short (~10 ms), primary (~100 ms), long (~500 ms) CPU time per invocation on reference host; calibrate iteration counts once on an isolated reference worker (median of 100 calls) and freeze counts, arguments and expected checksums for all modes on that host. Include fixed small arguments/results and a separate fixed-size 64 KiB serialization profile; large objects are not covered by bounded-count guarantee. Mixed profile alternates short/long via seed; report per class. A lightweight endpoint performs only constant trivial work, no guard/executor, same response and routing in every HTTP mode. Native standalone async path also runs a matched direct-pool microbenchmark independent of FastAPI.
 
@@ -96,6 +132,16 @@ Report per trial and per project/class:
 
 ## 4. Proposed measurable phase gates (19)
 
+For the initial v0.1.0 release the P1-G correctness row applies to
+the amended tested matrix, with the explicit local reliability and
+descriptive workload checks in [07](07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g).
+The original **P1-G load** row below is retained verbatim for the
+separate future reference certification milestone; it is not a
+v0.1.0 release gate, and its numerical thresholds have **not** been
+demonstrated. This amendment does not change any P2-G or later row
+or the referenced P1 H/O/T/A/F definitions and thresholds used by
+those rows.
+
 Correctness is non-negotiable; all mandatory tests pass and zero invariant violations in every trial. These bounded trials are evidence for tested conditions only. Numeric performance criteria below are deliberately modest; they must be approved before collection (D-03/D-04/D-05/D-06). Apply latency/overhead ratio gates to median paired block and require at least 4/5 individual pairs pass, no individual >2× its ratio limit. Apply absolute response bounds on each specified lane and fairness on explicitly continuously eligible windows. Acceptance lanes and coverage below define where numerical targets apply (all other matrix cells retain correctness and raw-report requirements, not numerical performance pass/fail). If a metric needs missing instrumentation or too few samples, gate remains BLOCKED, not PASS.
 
 | Gate | Proposed measurable exit criteria (in addition to all required checklist rows) |
@@ -112,6 +158,14 @@ Correctness is non-negotiable; all mandatory tests pass and zero invariant viola
 Correctness gates apply even if fast rejection makes a latency statistic look good. Performance thresholds for controlled reference hosts do not imply production SLOs or performance on arbitrary hardware. If performance fails, diagnose and re-run affected fixed protocol after fixes; any proposed narrower claim or threshold revision needs a documented rationale and approval, a new preregistration and independent measurement on fresh trials; retain old failures. D-05 adaptive/fairness and D-06 schema limits are candidate numeric starting points, not policy contracts prematurely frozen.
 
 ## 5. Raw data, reproduction and approvals (20)
+
+The original reference deliverables below remain requirements for
+the deferred milestone and later reference claims. For v0.1.0,
+record locally applicable evidence with the same integrity,
+provenance, limitations and independent-verifier discipline; preserve
+the separate blocked and invalid reference evidence. The
+2026-12-07 D-01/D-03 scope amendment is not D-08 or a reference
+threshold revision.
 
 Proposed P1/P2 benchmark deliverables (paths illustrative until P0-05): versioned workload/harness and manifest, commands to install and launch each mode, exact pinned dependencies/container image digests and config/OS-control setup, seeds and arrival traces, checksums and calibrations; immutable raw per-request/event CSV/JSONL, per-second resource series, process/permit ledgers and relevant sanitized logs; run metadata (candidate commit/artifact hash, environment, mode/limits, schedule, timestamps/windows, warmup, drain, exit status, anomalies/skips, instrumentation version); generated per-run and aggregate tables/plots with method and script/command. Include raw invalid, failed and censored trials and reasons. Hash manifest and data files; link durable location from checklist evidence. Do not capture credentials, raw user payloads or private diagnostic material; synthetic benchmark inputs only. Publish raw results and reproduction instructions only with approved release; preserve independent verifier's original evidence. No public release or push implied by this candidate.
 

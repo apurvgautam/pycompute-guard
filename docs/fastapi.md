@@ -1,6 +1,7 @@
 # FastAPI integration
 
-The optional adapter is installed with:
+From a checkout or unpacked source distribution, install the optional adapter
+and run the example with:
 
 ```sh
 python -m pip install '.[fastapi]' uvicorn
@@ -60,7 +61,11 @@ process-level recovery.
 A single application process owns each resource budget: multiple server
 workers would each create an independent guard and independent allowance.
 Use one Uvicorn worker per budget. The guard is not an OS resource limit;
-CPU, native threads and memory require appropriate external limits.
+CPU, native threads and memory require appropriate external limits. Use trusted,
+finite synchronous CPU callables that do not create detached children or
+recursively invoke the guard. The guard does not guarantee cleanup of detached
+work. See the [MVP scope](design/07-mvp-release-scope.md) for the current
+validation boundary and deferred certification.
 
 ## Calls and receive ownership
 

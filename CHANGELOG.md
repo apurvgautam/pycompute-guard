@@ -22,7 +22,16 @@ development snapshot; no public release is authorized.
 one application process; payload sizes and hard CPU/memory limits require
 external controls. Cancellation and deadlines are soft; running work can
 outlive a request and shutdown can wait indefinitely for a hung task.
-Only trusted, pickleable callables/arguments/results are supported. The
-approved platform certification and reference benchmark gates remain open.
+Only trusted, finite synchronous CPU callables and pickleable arguments and
+results are in scope. Callables must not create detached children or recursively
+invoke the guard; detached work has no cleanup guarantee. A prior revision
+passed native standard-GIL CPython 3.11–3.14 CI on Linux x86-64, macOS arm64
+and Windows x86-64; the final exact-candidate gate remains pending. Docker
+Desktop Linux aarch64 cgroup v2 has partial conservative fallback evidence
+only, with finite quota applicability and complete ancestry unverified.
+General Docker, cgroup v1 and hybrid environments are not certified. The
+separate Linux production-scale reference certification and numerical
+performance gates are deferred; no throughput, latency, overhead or hard
+resource guarantee is claimed. See the [MVP scope](docs/design/07-mvp-release-scope.md).
 No shared coordinator, adaptive policies, multi-server-worker coordination
 or hard per-call termination is provided.

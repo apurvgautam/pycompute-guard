@@ -63,7 +63,7 @@ def test_sdist_contents(distribution: Path) -> None:
         assert license_file is not None and package_info is not None
         assert license_file.read() == (ROOT / "LICENSE").read_bytes()
         meta = BytesParser().parsebytes(package_info.read())
-        assert meta["Version"] == "0.1.0.dev0"
+        assert meta["Version"] == "0.1.0"
         assert meta["License-Expression"] == "MIT"
         assert meta["License-File"] == "LICENSE"
         assert meta["Requires-Python"] == ">=3.11"
@@ -78,7 +78,7 @@ def test_wheel_contents(wheel: Path) -> None:
         (metadata_name,) = [name for name in names if name.endswith(".dist-info/METADATA")]
         assert archive.read(license_name) == (ROOT / "LICENSE").read_bytes()
         meta = BytesParser().parsebytes(archive.read(metadata_name))
-        assert meta["Version"] == "0.1.0.dev0"
+        assert meta["Version"] == "0.1.0"
         assert meta["License-Expression"] == "MIT"
         assert meta["Requires-Python"] == ">=3.11"
     assert "pycompute_guard/__init__.py" in names
@@ -115,7 +115,7 @@ assert "fastapi" not in sys.modules
 
 assert pathlib.Path(pycompute_guard.__file__).resolve().is_relative_to(sys.prefix)
 dist = metadata.distribution("pycompute-guard")
-assert dist.version == "0.1.0.dev0"
+assert dist.version == "0.1.0"
 assert "fastapi" in dist.metadata.get_all("Provides-Extra")
 assert all("extra ==" in requirement for requirement in dist.requires or [])
 assert pathlib.Path(pycompute_guard.__file__).with_name("py.typed").is_file()
@@ -177,7 +177,7 @@ def test_cli_clean_wheel(wheel: Path, tmp_path: Path) -> None:
         assert json.loads(result.stdout)["status"] == "ok"
         result = subprocess.run([*entry, "--version"], cwd=tmp_path, env=env,
                                 capture_output=True, text=True, check=True, timeout=30)
-        assert result.stdout.strip() == "pycompute-guard 0.1.0.dev0"
+        assert result.stdout.strip() == "pycompute-guard 0.1.0"
     run(str(python), "-I", "-c",
         "import sys; from pycompute_guard.cli import main; "
         "assert main(['inspect', '--json']) == 0; assert 'fastapi' not in sys.modules",

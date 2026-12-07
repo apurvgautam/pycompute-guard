@@ -3,7 +3,7 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. This is
-development software (`0.1.0.dev0`), not a public release. The approved
+an unpublished `0.1.0` release candidate. The approved
 [MVP scope](docs/design/07-mvp-release-scope.md) is not release authorization;
 the final candidate gate is still pending.
 

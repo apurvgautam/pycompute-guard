@@ -1,9 +1,10 @@
 # Changelog
 
-All notable changes will be recorded here. Version `0.1.0.dev0` is a
-development snapshot; no public release is authorized.
+All notable changes will be recorded here. Version `0.1.0` is an unpublished
+release candidate; the final candidate gate is pending and no public release
+is authorized.
 
-## Unreleased — standalone MVP (target 0.1.0)
+## Unreleased — 0.1.0 standalone MVP candidate
 
 - Framework-independent asyncio guard with a spawn-based process pool,
   configurable running and waiting capacity, queue and response deadlines,

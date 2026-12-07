@@ -26,8 +26,11 @@ pins Python/platform, candidate source and roadmap hashes, git HEAD, paths and
 hashes of the calibration evidence, repetition rules and proposed thresholds.
 The recipe is deterministic for the same inputs, source, interpreter, seed and
 output location; raw trace bytes are generated and pinned by the HTTP runner
-before each block starts. The versioned generator, calibration, seed, and timing
-parameters determine that common trace independently of all mode outcomes.
+before each block starts. The runner's JSON writer (including for the trace)
+uses explicit UTF-8, LF line endings and a final LF, matching the matrix's
+smoke trace hash even on hosts whose text-mode writes default to CRLF. The
+versioned generator, calibration, seed, and timing parameters determine that
+common trace independently of all mode outcomes.
 Keep the original calibration and preregistration together. Hash indexes are
 integrity aids, not authentication.
 

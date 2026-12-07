@@ -90,7 +90,29 @@ def test_extension_and_explicit_caps(tmp_path):
     assert row["argv"] is None and "minimum_offered_samples_require_more_than_1800_seconds" in row["blocked_reasons"]
 
 
-def test_smoke_recipes_and_trace_hash(tmp_path):
+@pytest.fixture(params=[None, "\r\n"], ids=["platform-default", "simulated-windows-text-io"])
+def text_io_newline(request, monkeypatch):
+    if request.param is not None:
+        original = Path.write_text
+
+        def translated(path, data, encoding=None, errors=None, newline=None):
+            # Reproduce TextIOWrapper's platform-default write translation on
+            # POSIX too; explicit newline choices and binary writes are exempt.
+            return original(path, data, encoding=encoding, errors=errors,
+                            newline=request.param if newline is None else newline)
+
+        monkeypatch.setattr(Path, "write_text", translated)
+
+
+def test_runner_canonical_json_bytes(tmp_path, text_io_newline):
+    path = tmp_path / "trace.json"
+    value = {"z": "a\r\nb", "a": "café"}
+    run.write_json(path, value)
+    expected = b'{\n  "a": "caf\\u00e9",\n  "z": "a\\r\\nb"\n}\n'
+    assert path.read_bytes() == expected == matrix.json_bytes(value)
+
+
+def test_smoke_recipes_and_trace_hash(tmp_path, text_io_newline):
     artifact = frozen(smoke=True)
     plan = matrix.build_plan(artifact, tmp_path, 42, smoke_execution=True)
     assert len(plan["blocks"]) == 2
@@ -232,7 +254,7 @@ def test_indexed_projection_disagreement_prevents_continuation(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("schema", [6, 7])
-def test_indexed_ordinary_invalid_block_cleanup_confirmed(tmp_path, monkeypatch, schema):
+def test_indexed_ordinary_invalid_block_cleanup_confirmed(tmp_path, monkeypatch, schema, text_io_newline):
     plan = matrix.build_plan(frozen(smoke=True), tmp_path, 42, smoke_execution=True)
     matrix.write_new(tmp_path / "plan.json", plan)
     monkeypatch.setattr(matrix, "verify_inputs_and_candidate", lambda plan: None)

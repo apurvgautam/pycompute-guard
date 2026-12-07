@@ -92,7 +92,9 @@ def distribution(values: list[float]) -> dict[str, Any]:
 
 
 def write_json(path: Path, data: Any) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    # Exact UTF-8/LF bytes are part of the matrix's preregistered trace hash.
+    # Avoid platform-dependent text-mode newline translation (Windows CRLF).
+    path.write_bytes((json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8"))
 
 
 def append_json(path: Path, data: Any) -> None:

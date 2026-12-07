@@ -108,6 +108,8 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 
 **Models:** Sol for implementation and correctness verification. Terra may verify deployment examples independently. **Work:** P2-01 through P2-07.
 
+**D-04 approved / P2-01 verified (2026-12-07):** The controlling Phase 2 design is [08 — coordinator state and persistence](docs/design/08-coordinator-state.md), [08 — transport, authentication and API](docs/design/08-coordinator-transport.md), and [08 — local integration and validation](docs/design/08-coordinator-integration.md), accepted at e14feb5 / checklist L-104. These finalize the provisional Phase 0 choices without changing the original certification gates. Implement the bounded slices in the integration design, retaining dedicated implementation and fresh verification agents. The approved design is not evidence of runtime correctness, deployment support or benchmark performance.
+
 The v0.1.0 scope amendment does not modify Phase 2–5 criteria or grant authorization to start them. Before P2-G and reliance on the original Phase 1 reference baseline for later performance gates, complete the deferred reference certification milestone against the [unchanged approved quantitative protocol](docs/design/06-validation-roadmap.md#benchmark-reference-environments), including applicable live resource certification for the reference environments.
 
 1. Finalize protocol, transport, authentication, operator controls, global budget source, termination evidence, and restart recovery. Choose how admissions remain safe when the coordinator runs inside its own cgroup. Review the approved failure model before coding.

@@ -20,13 +20,13 @@ During work, update the status and add an evidence or finding reference to the r
 
 | Field | Value |
 | --- | --- |
-| Current phase | Phase 2 preparation (P2-01 architecture approval) |
-| Active slices | v0.1.0 released on GitHub and independently verified; PyPI deferred by user; D-04 pending before Phase 2 implementation |
-| Latest verified commit | 1c532b6 (public release record and one-time workflow removal, L-101) |
-| GitHub push status | GitHub release v0.1.0 published; main publication record integrated |
+| Current phase | Phase 2 — Shared Coordinator |
+| Active slices | P2-01 design COMPLETE; P2-02 implementation ready; v0.1.0 released on GitHub, PyPI deferred |
+| Latest verified commit | e14feb5 (P2-01 independent design PASS, L-104) |
+| GitHub push status | v0.1.0 GitHub release unchanged; approved P2-01 design e14feb5 included in main push |
 | Baseline | c6f33c9 |
 | Latest candidate | Published GitHub v0.1.0, tag f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw 69,720 repetitions, local sustained and limited Docker PASS; final public release ID 472169044 with exact verified wheel/sdist; both pip/uv tag installs PASS; PyPI deferred |
-| Next gate | P2-01: record D-04 approval before shared coordinator coding |
+| Next gate | P2-02 registration, authentication and retry-safe permit lifecycle; verified design is prerequisite, runtime evidence pending |
 
 ## Phase 0 — Research and technical design
 
@@ -59,7 +59,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
-| P2-01 | D-04 decision recorded. Verify protocol state model, trust boundaries, identity, host budget source, and restart strategy before coding | PENDING | — |
+| P2-01 | D-04 decision recorded. Verify protocol state model, trust boundaries, identity, host budget source, and restart strategy before coding | COMPLETE | D-04 approved; three parallel design slices e14feb5, independent final PASS L-104 after F-062–064 corrections. [State](docs/design/08-coordinator-state.md), [transport](docs/design/08-coordinator-transport.md), [integration](docs/design/08-coordinator-integration.md). Implementation/deployment/performance evidence remains pending |
 | P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | PENDING | — |
 | P2-03 | Global and project limits, fair scheduling, and bounded queues. Verify saturation, idle capacity reuse, project fairness, and local and global limits applied together | PENDING | — |
 | P2-04 | Outage and reconciliation. Verify process and worker crashes, missing completion, delayed messages, expired permits, dropped connections, and coordinator restarts without premature slot reuse | PENDING | — |
@@ -106,7 +106,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | D-01 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299. 2026-12-07 user approved MVP release with tested Mac/Docker/CI scope and explicitly documented unsupported certification; accepted scope [07](docs/design/07-mvp-release-scope.md), 3e9d006; L-072 |
 | D-02 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299 |
 | D-03 | COMPLETE | User authorized Phase 1 on 2026-12-04; accepted Phase 0 design 4643299. 2026-12-07 user approved deferring dedicated production-scale reference benchmarks to later milestone, retaining correctness/reliability; accepted scope [07](docs/design/07-mvp-release-scope.md), 3e9d006; L-072 |
-| D-04 | PENDING | — |
+| D-04 | COMPLETE | User authorized recommended Phase 2 architecture 2026-12-07; final verified contract e14feb5 L-104: explicit operator G, authenticated HTTPS/h11 and HTTPX optional extras, 48/8/8 ingress and owner reserve, SQLite durable singleton ledger, retry-safe identities, fair scheduling and conservative recovery, Linux native/Compose/hybrid, original C01–C12 and reference benchmarks unchanged. No runtime certification or D-08 v0.2.0 authorization |
 | D-05 | PENDING | — |
 | D-06 | PENDING | — |
 | D-07 | PENDING | — |
@@ -219,6 +219,9 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-099 | 2026-12-07 read-only draft diagnosis | 3e8b536 / 85a7e5da6cb635831d1b6b4d8639841360451b5d | github_release_workflow_impl (Sol) | release_diag_verify (Terra), release_diag_verify_v2 (fresh Terra) | PASS revised bounded output after initial pagination finding; f70894d, actual run 47806632753 confirmed sole empty draft ID 472169044, exact notes, tag/target, author, unpublished |
 | L-100 | 2026-12-07 exact draft recovery | f70894d / 5bbf48382906dad0bac795c1f4cb9be5ba8af17d | github_release_workflow_impl (Sol) | release_recovery_verify (fresh Sol) | PASS recovery candidate f36bae0, pinned ID, no creation/overwrite/retry writes. Actual run 47807494239 successful publication and verified both assets; final anonymous API HTTP403 made workflow conclude failure, no retry mutation; independent public checks L-101 resolve |
 | L-101 | 2026-12-07 GitHub v0.1.0 publication | f36bae0 / 5a980dcb8a5178fbdbd7a49261f6f118bffed628 | github_release_record_impl (Terra) | github_tag_install_verify, github_public_asset_verify, github_release_record_verify (fresh Terra) | PASS public release 472169044 published 11:11:13 UTC, exact tag f95f5f7, anonymous public metadata/download SHA and byte equality, clean wheel installation CLI/pip check, independent pip and uv tag installs and standalone examples; final main record 1c532b6, one-time workflow removed. [Release record](docs/v0.1.0-publication.md); PyPI deferred |
+| L-102 | 2026-12-07 P2-01 first design candidate | e67aebf / e21bb05c34fede3ab2aa677d3221a572e417bcf2 | p201_protocol_impl + p201_transport_impl + p201_integration_impl (parallel Sol high) | p201_state_verify + p201_transport_verify + p201_integration_verify (fresh Sol high) | FAIL — F-062–F-064 normative deadline/fence and transport reservation/default ambiguities; fundamental state accounting/architecture feasible within trust assumptions; no code or runtime claims |
+| L-103 | 2026-12-07 P2-01 revised design candidate | e67aebf / 2501ef3dbf81f152c8f97cb4eb61dd1ecf95937d | p201_protocol_impl + p201_transport_impl + p201_integration_impl (Sol high) | p201_state_verify_v2 + p201_transport_verify_v2 + p201_integration_verify_v2 (fresh Sol high) | Mixed: transport F-064 PASS; queue deadline F-019 correction and C06 fixture PASS; state residual terminal advancement contradiction plus healthy RECOVER promotion scope remain F-062/063 ISSUE. Refreeze after state-only correction |
+| L-104 | 2026-12-07 P2-01 final design acceptance | e67aebf / 31fa1d6ee59dc423c45f57d7b40e207446180a90 | p201_protocol_impl (Sol high; state-only revisions) | p201_final_verify (fresh Sol high) | PASS — fenced terminal advance and CLOSED rules, READY admin FENCE/RECOVER promotes all eligible demand incl same project, startup/reopen suppress promotions, role/clock/storage invariants; queue-deadline owner disarm, 48/8/8 transport reserve and API coherent; C01–C12 and original P2-G/reference thresholds unchanged. e14feb5, design only, no runtime evidence |
 
 ## Parallel work and Git history
 
@@ -277,6 +280,9 @@ The main chat records each independent slice before dispatch and updates its sta
 | v0.1.0 GitHub release setup | github_release_workflow_impl (Sol), github_release_docs_impl (Terra) | c06a618, work/v010-github-release, /tmp/pcg-v010-github-release; isolated asset staging | Release workflow/notes and distribution docs only; exact artifact staging | COMPLETE L-098; first live run stopped after creating draft | 3e8b536 | PUSHED |
 | v0.1.0 diagnostic and recovery | github_release_workflow_impl (Sol) | 3e8b536 then f70894d, work/v010-github-release | Read-only diagnostic then pinned recovery only | COMPLETE L-099–101; actual published assets independently verified | f70894d/f36bae0 | PUSHED |
 | v0.1.0 final release record | github_release_record_impl (Terra) | f36bae0, work/v010-github-release | Published status docs and workflow retirement | COMPLETE L-101 | 1c532b6 | Included in main push |
+| P2-01 state and persistence | p201_protocol_impl (Sol high) | e67aebf, work/p2-01-design, /tmp/pcg-p2-01-design | docs/design/08-coordinator-state.md and F-019 wording only in 04-coordinator.md; shared interface HTTPS JSON/local claim | COMPLETE L-104 (design only) | e14feb5 | Included in main push |
+| P2-01 transport and API | p201_transport_impl (Sol high) | e67aebf, work/p2-01-design, /tmp/pcg-p2-01-design | docs/design/08-coordinator-transport.md only; shared identity/permit semantics | COMPLETE L-104 (design only) | e14feb5 | Included in main push |
+| P2-01 client integration | p201_integration_impl (Sol high) | e67aebf, work/p2-01-design, /tmp/pcg-p2-01-design | docs/design/08-coordinator-integration.md only; existing executor seam read-only | COMPLETE L-104 (design only) | e14feb5 | Included in main push |
 
 ## New findings and requirements
 
@@ -302,7 +308,7 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-016 | Design, P0-05 | Validate finite representable monotonic deadlines and overflow | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
 | F-017 | Design, P0-05 | Typed resource-report verification, worker context, partial budget and error attribute | Original implementation chat, medium | COMPLETE | L-022; 6de7fe0 |
 | F-018 | Integration, P0-05/P0-G/P2-03/P2-06 | Q=0 or full local queue requires no waiting but any positive queue timeout still applies through local grant application; align API with coordinator and benchmark design | P0-05 implementation chat, medium | COMPLETE | L-024; 4643299 |
-| F-019 | Editorial, P2-01 | Clarify permit receipt wording in coordinator §5 item 3 to mean local scheduler application of matching valid grant; current atomic eligibility checks already define behavior | Phase 2 implementation chat, low | PENDING | L-024; scheduled with D-04 design update |
+| F-019 | Editorial, P2-01 | Clarify permit receipt wording in coordinator §5 item 3 to mean local scheduler application of matching valid grant; current atomic eligibility checks already define behavior | Phase 2 implementation chat, low | COMPLETE | L-024; L-104 verified correction e14feb5, queue deadline owner application and response-only post-application |
 | F-020 | Defect, P1-02 | Discovery completeness and multiple verified cgroup views, ancestry aggregation | Original implementation chat, high | DEFERRED | L-031; conservative foundation verified; positive live completeness deferred per scope 07, before broader support/P2-G, not certified |
 | F-021 | Defect, P1-02 | Version-backed finite quota applicability and CPU-equivalent diagnostics | Original implementation chat, high | COMPLETE | L-031; d1c6f56 (foundation) |
 | F-022 | Defect, P1-02 | v1 hierarchical memory limit and inherited cpuset | Original implementation chat, high | COMPLETE | L-031; d1c6f56 (foundation) |
@@ -345,3 +351,6 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-059 | Evidence, P1-G | Exact protected cold-spawn pre-readiness light endpoint observation required, retain unavailable connections separately from success; no latency guarantee | p1_cold_http_impl, high | COMPLETE | L-092/L-093 verified bounded actual cold-spawn observation, 5d40177; no readiness guarantee |
 | F-060 | Evidence access, P1-G | Hosted 12 repetition archives and exact final CI job logs require authenticated download for raw reports, inner hashes, per-job OS/dependency and applicable skip checks; public statuses/notices pass but not raw verification | Main/user, high | COMPLETE | Hosted 47785143934, ordinary final 47795770516; Historical HTTP401 resolved using authenticated GitHub CLI; independent raw archive/detailed CI review PASS L-096, b573eeb |
 | F-061 | Portability, P1-G | Cold observer test must support absent POSIX os.killpg in Windows synthetic suite and reject Windows CLI before workload | p1_cold_http_impl, high | COMPLETE | L-094, 577408a; independent missing-method probe PASS |
+| F-062 | Design defect, P2-01 | Queue deadline disarms at owner application of matching valid grant; remove contradictory post-application expiry; add C06 control-lane delay case; FENCED allows next-sequence CANCEL seal while ACQUIRE is ACTIVE only | Original state/integration agents, high | COMPLETE | L-102–104, verified final corrections e14feb5; C06 fixtures specified, runtime pending |
+| F-063 | Design precision, P2-01 | Explicit slot-scoped generation, FENCE on CLOSED conflict, valid initial/terminal storage combinations, checked integer time/order bounds, healthy admin recovery vs unavailable recovery promotions | Original state agent, high | COMPLETE | L-102–104 verified e14feb5; role/clock/storage/same-project RECOVER contract fixed, runtime pending |
+| F-064 | Design defect, P2-01 | Protect settlement capacity from polling in handler/owner reserves; specify TLS SAN-only CA validation, HTTPX cookies/Host/response headers, secure opened-file checks and logical RPC deadline vs joined cleanup; preserve C12 | Original transport agent, high | COMPLETE | L-103 transport PASS and L-104 combined PASS, e14feb5; actual resource limits/runtime pending |

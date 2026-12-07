@@ -233,7 +233,51 @@ def complete_evidence(tmp_path):
     return tmp_path, trace, timing, client_rows, server_rows, worker_rows, write
 
 
+
+def add_guard_trace(complete_evidence):
+    from benchmarks.guard_trace import RAW, METADATA, settings, synthetic_id
+    from benchmarks.run import write_json
+
+    output, _, _, _, routes, workers, write = complete_evidence
+    rows = []
+    def emit(kind, t, state="ready", attempt=None, rid=None, reason=None, deadline=None, lane=None, backend=None):
+        rows.append(dict(event=kind, time=t, state=state, attempt=attempt, request_id=rid, reason=reason,
+                         queue_deadline=None if deadline is None else deadline+1.,
+                         response_deadline=None if deadline is None else deadline+3.,
+                         lane_taken_at=lane, backend_at=backend))
+    emit("state", 8., state="starting")
+    emit("state", 9., state="ready")
+    for attempt, enter in enumerate((r for r in routes if r["event"] == "route_entered"), 1):
+        rid = enter["id"]
+        terminal = next(r for r in routes if r["id"] == rid and r["event"] == "route_returned")
+        finish = next(r for r in workers if r["id"] == rid and r["event"] == "finished")
+        t, done = enter["monotonic_ns"]/1e9 + .0001, finish["monotonic_ns"]/1e9
+        args = dict(attempt=attempt, rid=synthetic_id(rid), deadline=t)
+        emit("admit_reserved", t, **args)
+        emit("dispatch", t+.0001, **args)
+        emit("handoff", t+.0002, attempt=attempt, rid=synthetic_id(rid), lane=t+.00015)
+        emit("submit_ack", t+.0003, **args, lane=t+.00015, backend=t+.00025, reason="accepted")
+        emit("backend_observed", done+.00001, **args, backend=done+.000005, reason="success")
+        emit("retire", done+.00002, **args, reason="backend_completion")
+        emit("deliver", done+.00003, **args, reason="success")
+    emit("state", 12.9, state="closing")
+    emit("shutdown_proven", 12.95, state="closing")
+    emit("state", 13., state="closed")
+    rows.sort(key=lambda row: row["time"])
+    active = pending = 0
+    for sequence, row in enumerate(rows, 1):
+        kind = row["event"]
+        active += (kind == "admit_reserved") - (kind == "retire")
+        pending += (kind == "admit_reserved") - (kind == "dispatch")
+        row.update(sequence=sequence, waiting=0, active=active, pending=pending)
+    write(output / RAW, rows)
+    write_json(output / METADATA, {**settings(), "collection_finalized": True,
+                                   "written_events": len(rows), "batches": 1, "dropped": 0})
+    return rows
+
+
 def test_complete_evidence_validates(complete_evidence):
+    add_guard_trace(complete_evidence)
     output, trace, timing, *_ = complete_evidence
     result = summary(output, trace, timing, 1, mode="protected")
     assert result["invalid_reasons"] == []
@@ -833,6 +877,7 @@ def test_synchronous_worker_intervals_must_not_overlap_on_same_pid(complete_evid
     write(output / "server.jsonl", rows)
     write(output / "worker-2.jsonl", workers)
     write(output / "requests.jsonl", clients)
+    add_guard_trace(complete_evidence)
     result = summary(output, trace, timing, 1, mode="protected", slots=2)
     if distinct_pid:
         assert result["invalid_reasons"] == []
@@ -891,3 +936,22 @@ def test_queued_reservation_decision_exact_queue_deadline_boundary(complete_evid
         assert result["invalid_reasons"] == []
     else:
         assert f"comparator_queued_reservation_at_or_after_queue_deadline:{target}" in result["invalid_reasons"]
+
+
+@pytest.mark.parametrize("mutation", ["missing_client", "duplicate_client", "wrong_worker_checksum"])
+def test_protected_trace_metrics_require_valid_independent_execution_records(complete_evidence, mutation):
+    output, trace, timing, clients, _, workers, write = complete_evidence
+    add_guard_trace(complete_evidence)
+    target = next(a for a in trace if a.kind == "compute")
+    if mutation == "missing_client":
+        write(output / "requests.jsonl", [r for r in clients if r["id"] != target.id])
+    elif mutation == "duplicate_client":
+        append_json(output / "requests.jsonl", next(r for r in clients if r["id"] == target.id))
+    else:
+        next(r for r in workers if r["id"] == target.id and r["event"] == "finished")["checksum"] += 1
+        write(output / "worker-2.jsonl", workers)
+    result = summary(output, trace, timing, 1, mode="protected")
+    guard_trace = result["guard_trace"]
+    assert not guard_trace["valid"]
+    assert guard_trace["measurement_attempt_counts"] is None
+    assert guard_trace["measurement_latency_distributions"] is None

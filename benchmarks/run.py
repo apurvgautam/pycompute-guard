@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from benchmarks import guard_trace
 from benchmarks import inputs as calibrated
 from benchmarks.calibrate import class_for
 from benchmarks.workload import expected_checksum
@@ -836,6 +837,7 @@ def queue_duration_ms(entry: list[dict[str, Any]]) -> float | None:
 
 def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration: float, *, mode: str, slots: int = 1, queue: int = 2, policy_off: bool = False) -> dict[str, Any]:
     invalid = list(timing.get("invalid_reasons", []))
+    execution_validation_start = len(invalid)
     rows = read_jsonl(output / "requests.jsonl", invalid)
     trace_by_id = {a.id: a for a in trace}
     by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -912,6 +914,7 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
     if server_events and (server_events[0]["event"] != "ready" or server_events[-1]["event"] != "closed"):
         invalid.append("server_event_file_not_bracketed_by_lifecycle")
     validate_ordered_instrumentation(server_events, mode, slots, queue, invalid)
+    guard_correlation_issues = invalid[execution_validation_start:]
     if set(by_id) != set(trace_by_id) or any(len(rs) != 1 for rs in by_id.values()):
         invalid.append("missing_or_duplicate_client_records")
     execution_accounting = []
@@ -919,6 +922,7 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
         before = len(invalid)
         reconcile_request(arrival, by_id[arrival.id], ledger[arrival.id], invalid, timing.get("origin_monotonic"), mode, policy_off)
         if arrival.kind == "compute":
+            guard_correlation_issues.extend(invalid[before:])
             outcomes = [r["outcome"] for r in by_id[arrival.id]]
             execution_accounting.append({"id": arrival.id, "phase": arrival.phase,
                                          "client_outcomes": outcomes,
@@ -930,6 +934,11 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
                   "outcome": by_id[a.id][0]["outcome"] if len(by_id[a.id]) == 1 else "unknown"} for a in trace])
     report: dict[str, Any] = {"mode": mode, "policy": {"slots": slots, "queue": queue, "policy_off": policy_off},
                               "trial_timing": timing, "invalid_reasons": invalid, "classes": {}}
+    report["guard_trace"] = (guard_trace.replay(output, trace, ledger, by_id, slots, queue, policy_off, invalid,
+                                               correlation_issues=guard_correlation_issues)
+                             if mode == "protected" else None)
+    if mode != "protected" and any((output / name).exists() for name in (guard_trace.RAW, guard_trace.METADATA)):
+        invalid.append("unexpected_guard_trace_stream_for_comparator")
     for kind in ("compute", "light"):
         arrivals = [a for a in trace if a.kind == kind and a.phase == "measure"]
         selected = [by_id[a.id][0] for a in arrivals if len(by_id[a.id]) == 1]
@@ -1007,7 +1016,7 @@ def summary(output: Path, trace: list[Arrival], timing: dict[str, Any], duration
                 "observed_peak_active_comparator": max((e["active"] for e in server_events if e["event"] in COMPARATOR_EVENTS), default=None) if mode == "bounded" else None,
                 "observed_peak_waiting_comparator": max((e["waiting"] for e in server_events if e["event"] in COMPARATOR_EVENTS), default=None) if mode == "bounded" else None,
                 "observed_peak_retained_direct": max((e["retained"] for e in server_events if e["event"] in BACKEND_EVENTS), default=None) if mode != "protected" else None,
-                "protected_internal_accounting": "unknown: no approved public per-record telemetry",
+                "protected_internal_accounting": "see guard_trace" if mode == "protected" else None,
             }
             if checksum_failures or outcome_counts["incorrect_result"]:
                 invalid.append("incorrect_checksum")
@@ -1252,7 +1261,7 @@ async def run(args: argparse.Namespace) -> None:
     random.Random(args.seed).shuffle(order)
     git = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
     git_status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
-    metadata = {"schema_version": 6, "purpose": "local smoke/descriptive; not reference acceptance",
+    metadata = {"schema_version": 7, "private_guard_trace": guard_trace.settings(), "purpose": "local smoke/descriptive; not reference acceptance",
                 "settings": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 "python": sys.version, "platform": platform.platform(), "machine": platform.machine(),
                 "cpu_logical": os.cpu_count(), "host_memory_bytes": psutil.virtual_memory().total,
@@ -1274,7 +1283,7 @@ async def run(args: argparse.Namespace) -> None:
         report = await trial(args, mode, output / mode, trace, trace_sha256=metadata["trace_sha256"])
         comparison[mode] = {"classes": report["classes"], "invalid_reasons": report["invalid_reasons"],
                             "execution": report["execution_observations"], "resources": report["resource_observations"],
-                            "workload_classes": report["workload_classes"]}
+                            "workload_classes": report["workload_classes"], "guard_trace": report["guard_trace"]}
         print(f"{mode}: {report['classes']['compute']['outcomes']} invalid={report['invalid_reasons']}", flush=True)
     # Descriptive paired observations only, never a P1-G judgment. Compute
     # ratios only for the explicitly policy-off, no-abandonment condition

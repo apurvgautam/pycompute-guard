@@ -20,6 +20,8 @@ from pydantic import BaseModel, Field
 
 from pycompute_guard import ComputeGuard, GuardConfig
 from pycompute_guard.fastapi import FastAPIAdapter
+from pycompute_guard._trace import _trace_request_id
+from benchmarks.guard_trace import Collector, synthetic_id
 from benchmarks.workload import event, expected_checksum, observed_calibrated_work, observed_work
 
 
@@ -232,13 +234,20 @@ def build_app(args: argparse.Namespace) -> FastAPI:
     async def lifespan(app: FastAPI):
         guard = None
         direct = None
+        collector = None
         if args.mode == "protected":
             guard = ComputeGuard(GuardConfig(max_workers=args.slots, max_queue=args.queue,
                                              queue_timeout=None if args.policy_off else 1.0,
                                              response_timeout=None if args.policy_off else 3.0))
-            await guard.start()
+            collector = Collector(output)
+            guard._trace = collector.trace
+            try:
+                await guard.start()
+            except BaseException:
+                await collector.finish()
+                raise
             app.state.adapter = FastAPIAdapter(guard)
-            # Public diagnostics only. No private guard probes.
+            # Public resource diagnostics are distinct from the private owner trace.
             (output / "guard-resources.json").write_text(json.dumps(asdict(guard.resources), default=str, indent=2))
         else:
             direct = (BoundedPool(args.slots, args.queue, output, args.policy_off, work)
@@ -260,7 +269,11 @@ def build_app(args: argparse.Namespace) -> FastAPI:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             if guard is not None:
-                await guard.close()
+                try:
+                    await guard.close()
+                finally:
+                    assert collector is not None
+                    await collector.finish()
             if direct is not None:
                 await direct.close()
             event(log, "closed", "server")
@@ -274,6 +287,11 @@ def build_app(args: argparse.Namespace) -> FastAPI:
     @app.post("/compute")
     async def compute(body: Input, request: Request):
         request_id = body.request_id
+        if args.mode == "protected":
+            try:
+                trace_id = synthetic_id(request_id)
+            except ValueError:
+                raise HTTPException(422, detail="invalid synthetic compute ID") from None
         iterations, operand, work_payload = args.iterations, body.operand, payload
         if frozen_trace is not None:
             item = frozen_trace.get(request_id)
@@ -287,8 +305,12 @@ def build_app(args: argparse.Namespace) -> FastAPI:
             event(log, "route_entered", request_id)
         try:
             if args.mode == "protected":
-                result = await app.state.adapter.run_after_body(request, work, request_id,
-                                                                 iterations, operand, work_payload, str(output))
+                token = _trace_request_id.set(trace_id)
+                try:
+                    result = await app.state.adapter.run_after_body(request, work, request_id,
+                                                                     iterations, operand, work_payload, str(output))
+                finally:
+                    _trace_request_id.reset(token)
             else:
                 result = await app.state.direct.run(request_id, iterations, operand, work_payload)
         except HTTPException as exc:

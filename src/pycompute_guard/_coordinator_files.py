@@ -13,6 +13,8 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Final
@@ -200,17 +202,31 @@ def _read_bounded(fd: int, cap: int) -> bytes:
     return bytes(data)
 
 
-def load_protected_file(
-    path: str, kind: FileKind, policy: ProtectedFilePolicy
-) -> OpenedFile:
-    """Load one bounded regular file from a checked Linux descriptor.
+@dataclass(frozen=True, slots=True)
+class _HeldFile:
+    opened: OpenedFile = field(repr=False)
+    fd: int = field(repr=False)
+    snapshot: tuple[int, ...] = field(repr=False)
+    kind: FileKind
+    policy: ProtectedFilePolicy = field(repr=False)
 
-    Every directory from root to the containing directory must be owned
-    by a declared trusted owner and not group/world-writable (including
-    sticky shared directories). No symlink, path normalization, or fallback
-    reopen is permitted. File identity and metadata are checked on the
-    actual descriptor before and after reading.
-    """
+    def verified_proc_path(self) -> str:
+        """Validate the held TLS file and its Linux descriptor reference."""
+        path = f"/proc/self/fd/{self.fd}"
+        info = _validate_file(self.fd, self.kind, self.policy)
+        if (
+            _file_snapshot(info) != self.snapshot
+            or _file_snapshot(os.stat(path)) != self.snapshot
+        ):
+            raise _file_error()
+        return path
+
+
+@contextmanager
+def _hold_protected_file(
+    path: str, kind: FileKind, policy: ProtectedFilePolicy
+) -> Iterator[_HeldFile]:
+    """Read and validate as before; keep the descriptor open until context exit."""
     components = _components(path)
     if type(kind) is not FileKind or type(policy) is not ProtectedFilePolicy:
         raise _file_error()
@@ -225,15 +241,32 @@ def load_protected_file(
                 after = _validate_file(fd, kind, policy)
                 if len(data) != before.st_size or _file_snapshot(before) != _file_snapshot(after):
                     raise _file_error()
-                return OpenedFile(data, FileIdentity(before.st_dev, before.st_ino))
+                opened = OpenedFile(data, FileIdentity(before.st_dev, before.st_ino))
+                yield _HeldFile(opened, fd, _file_snapshot(before), kind, policy)
             finally:
                 os.close(fd)
         finally:
             os.close(parent)
+        return
     except (OSError, ValueError, OverflowError):
         pass
     # Do not retain the originating path-containing OS error as context.
     raise _file_error()
+
+
+def load_protected_file(
+    path: str, kind: FileKind, policy: ProtectedFilePolicy
+) -> OpenedFile:
+    """Load one bounded regular file from a checked Linux descriptor.
+
+    Every directory from root to the containing directory must be owned
+    by a declared trusted owner and not group/world-writable (including
+    sticky shared directories). No symlink, path normalization, or fallback
+    reopen is permitted. File identity and metadata are checked on the
+    actual descriptor before and after reading.
+    """
+    with _hold_protected_file(path, kind, policy) as held:
+        return held.opened
 
 
 def _credential_token(data: bytes) -> bytes:

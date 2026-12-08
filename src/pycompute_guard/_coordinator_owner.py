@@ -5,7 +5,8 @@ store lifetime. No listener, mailbox, process lifecycle, credential loading,
 or transport is supplied here. The caller must discard the connection on
 unavailability; an owner never retries a failed transaction or becomes ready
 again. Startup reconciliation is mandatory even for a freshly bootstrapped
-ledger. FENCE and RECOVER are deliberately not implemented in this slice.
+ledger. FENCE retains every grant; RECOVER relies on explicit external
+operator containment evidence and never performs process control.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from threading import current_thread
+from time import time_ns
 from typing import cast
 
 from ._coordinator_config import CoordinatorConfig
@@ -25,7 +27,7 @@ from ._coordinator_protocol import (
 )
 from ._coordinator_schema import (
     MAX_SEQUENCE, CommitUncertainError, LaneRow, LedgerError, LedgerSnapshot,
-    SlotRow, validate_ledger,
+    RecoveryRow, SlotRow, recovery_fingerprint, validate_ledger,
 )
 from ._coordinator_trace import CoordinatorTrace, TraceOutcome
 from ._coordinator_views import (
@@ -34,6 +36,11 @@ from ._coordinator_views import (
 )
 
 _LIVE = frozenset(("QUEUED", "GRANTED"))
+
+
+def _utc_wall_ms() -> int:
+    # Audit metadata, not a deadline or a source of entitlement.
+    return time_ns() // 1_000_000
 
 
 def _terminal(row: LaneRow, state: str, reason: str,
@@ -71,12 +78,14 @@ class CoordinatorOwner:
 
     def __init__(self, connection: sqlite3.Connection, config: CoordinatorConfig, *,
                  check_headroom: Callable[[], None], clock_ns: Callable[[], int],
-                 trace: CoordinatorTrace | None = None) -> None:
+                 trace: CoordinatorTrace | None = None,
+                 wall_clock_ms: Callable[[], int] = _utc_wall_ms) -> None:
         self._thread = current_thread()
         self._connection = connection
         self._config = config
         self._check_headroom = check_headroom
         self._clock_ns = clock_ns
+        self._wall_clock_ms = wall_clock_ms
         self._last_ns: int | None = None
         self._readiness = Readiness.UNAVAILABLE
         self._busy = True
@@ -146,6 +155,19 @@ class CoordinatorOwner:
     def _write_slot(self, row: SlotRow) -> None:
         self._update("UPDATE slot SET generation=?,boot_nonce=?,status=? WHERE slot_id=?",
                      (row.generation, row.boot_nonce, row.status, row.slot_id))
+
+    def _write_recovery(self, row: RecoveryRow) -> None:
+        self._update(
+            """INSERT INTO latest_admin_recovery
+                (slot_id,generation,fingerprint,operator_id,evidence_ref,audit_time_ms,outcome,settled_count)
+                VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(slot_id) DO UPDATE SET generation=excluded.generation,
+                    fingerprint=excluded.fingerprint,operator_id=excluded.operator_id,
+                    evidence_ref=excluded.evidence_ref,audit_time_ms=excluded.audit_time_ms,
+                    outcome=excluded.outcome,settled_count=excluded.settled_count""",
+            (row.slot_id, row.generation, row.fingerprint, row.operator_id,
+             row.evidence_ref, row.audit_time_ms, row.outcome, row.settled_count),
+        )
 
     def _apply(self, before: LedgerSnapshot, plan: SchedulingPlan) -> LedgerSnapshot:
         # Plan updates include intermediate FIFO rank rebases; never collapse
@@ -285,9 +307,17 @@ class CoordinatorOwner:
             return status_result(before, admitted, readiness=self._readiness, ages=ages)
         if operation == Operation.PROJECTS:
             return projects_result(before, admitted)
-        if operation in (Operation.FENCE, Operation.RECOVER):
-            raise WireError(ErrorCode.UNAVAILABLE)
         assert slot is not None
+        if operation in (Operation.FENCE, Operation.RECOVER):
+            if self._readiness != Readiness.READY:
+                raise WireError(ErrorCode.UNAVAILABLE)
+            if slot.status == "NEVER":
+                raise WireError(ErrorCode.CONFLICT)
+            if q["generation"] != slot.generation:
+                raise WireError(ErrorCode.STALE)
+            if operation == Operation.FENCE:
+                return self._fence(before, admitted, slot)
+            return self._recover(before, admitted, slot)
         if operation == Operation.REGISTRATION_STATUS:
             return registration_result(before, admitted)
         if operation == Operation.REGISTER:
@@ -344,6 +374,85 @@ class CoordinatorOwner:
             return self._lane_transition(before, admitted, _terminal(
                 replace(row, seq=seq, wait_ms=None), "CANCELLED", "SEALED_UNSEEN"))
         raise WireError(ErrorCode.CONFLICT)
+
+    def _fence(self, before: LedgerSnapshot, admitted: AuthenticatedRequest,
+               slot: SlotRow) -> Result:
+        if slot.status == "FENCED":
+            return registration_result(before, admitted)
+        if slot.status != "ACTIVE":
+            raise WireError(ErrorCode.CONFLICT)
+        updated = replace(slot, status="FENCED")
+
+        def fence(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+            self._write_slot(updated)
+            rows = []
+            for row in snapshot.lanes:
+                if row.slot_id == slot.slot_id:
+                    if row.state == "QUEUED":
+                        row = _terminal(row, "CANCELLED", "FENCED")
+                        self._write_lane(row)
+                    elif row.state == "GRANTED" and not row.uncertain:
+                        row = replace(row, uncertain=1)
+                        self._write_lane(row)
+                rows.append(row)
+            changed = replace(_with_slot(snapshot, updated), lanes=tuple(rows))
+            return self._apply(changed, schedule(changed, now_ns=self._sample()))
+
+        return registration_result(self._transaction(
+            before, fence, operation=admitted.request.operation, admitted=admitted), admitted)
+
+    def _recover(self, before: LedgerSnapshot, admitted: AuthenticatedRequest,
+                 slot: SlotRow) -> Result:
+        q = admitted.request.fields
+        charged = tuple((item["lane"], item["seq"]) for item in
+                        cast(tuple[Mapping[str, int], ...], q["charged"]))
+        evidence_ref = cast(str, q["evidence_ref"])
+        operator_id = admitted.principal.principal_id
+        fingerprint = recovery_fingerprint(before.domain.domain_id, slot.slot_id,
+                                           slot.generation, charged, evidence_ref, operator_id)
+        receipt = next((row for row in before.recoveries if row.slot_id == slot.slot_id), None)
+        if slot.status == "CLOSED":
+            if (receipt is not None and receipt.generation == slot.generation
+                    and receipt.operator_id == operator_id and receipt.fingerprint == fingerprint):
+                return registration_result(before, admitted)
+            raise WireError(ErrorCode.CONFLICT)
+        if slot.status != "FENCED":
+            raise WireError(ErrorCode.CONFLICT)
+        # Ledger validation already proves there are no queued lanes in this
+        # fenced slot and that lanes are ordered by slot/lane. The transaction
+        # revalidates this entire committed snapshot under the writer lock.
+        actual = tuple((row.lane, row.seq) for row in before.lanes
+                       if row.slot_id == slot.slot_id and row.state == "GRANTED")
+        if charged != actual:
+            raise WireError(ErrorCode.CONFLICT)
+        updated = replace(slot, status="CLOSED")
+
+        def recover(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+            # The authenticated operator attests external containment of the
+            # entire incarnation, including when the charged set is empty.
+            # Neither the evidence reference nor the audit time is itself
+            # proof of termination. This owner never discovers or stops work.
+            audit_time_ms = self._wall_clock_ms()
+            if type(audit_time_ms) is not int or not 0 <= audit_time_ms <= MAX_SEQUENCE:
+                raise LedgerError("Invalid recovery audit time")
+            marker = RecoveryRow(slot.slot_id, slot.generation, fingerprint, operator_id,
+                                 evidence_ref, audit_time_ms, "CLOSED", len(charged))
+            rows = []
+            for row in snapshot.lanes:
+                if row.slot_id == slot.slot_id and row.state == "GRANTED":
+                    row = _terminal(row, "SETTLED", "GENERATION_TERMINATED", origin="ADMIN")
+                    self._write_lane(row)
+                rows.append(row)
+            self._write_slot(updated)
+            self._write_recovery(marker)
+            markers = [row for row in snapshot.recoveries if row.slot_id != slot.slot_id]
+            markers.append(marker)
+            changed = replace(_with_slot(snapshot, updated), lanes=tuple(rows),
+                              recoveries=tuple(sorted(markers, key=lambda row: row.slot_id)))
+            return self._apply(changed, schedule(changed, now_ns=self._sample()))
+
+        return registration_result(self._transaction(
+            before, recover, operation=admitted.request.operation, admitted=admitted), admitted)
 
     def _register(self, before: LedgerSnapshot, admitted: AuthenticatedRequest,
                   slot: SlotRow) -> Result:

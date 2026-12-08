@@ -264,7 +264,7 @@ def test_fenced_reconciliation_and_startup_from_fixture(tmp_path: Path) -> None:
     with _owner(path) as (db, owner):
         owner.execute(_request(Operation.REGISTER))
         owner.execute(_request(Operation.ACQUIRE))
-        # Fixture only: admin fence command deliberately deferred.
+        # Synthetic pre-existing fence fixture for startup reconciliation.
         db.execute("UPDATE slot SET status='FENCED' WHERE slot_id='s1'")
         db.execute("UPDATE lane SET uncertain=1 WHERE slot_id='s1' AND state='GRANTED'")
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
@@ -274,9 +274,9 @@ def test_fenced_reconciliation_and_startup_from_fixture(tmp_path: Path) -> None:
         assert owner.execute(_request(Operation.ACQUIRE)).fields["registration_status"] == "FENCED"
         _error(owner, ErrorCode.CONFLICT, Operation.ACQUIRE, lane=2)
         assert owner.execute(_request(Operation.CANCEL, lane=2)).fields["reason"] == "SEALED_UNSEEN"
-        _error(owner, ErrorCode.UNAVAILABLE, Operation.FENCE, ADMIN, slot_id="s1", generation=1)
-        _error(owner, ErrorCode.UNAVAILABLE, Operation.RECOVER, ADMIN, slot_id="s1", generation=1,
-               charged=[{"lane": 1, "seq": 1}], evidence_ref="verified")
+        assert owner.execute(_request(Operation.FENCE, ADMIN, slot_id="s1", generation=1)).fields["status"] == "FENCED"
+        _error(owner, ErrorCode.CONFLICT, Operation.RECOVER, ADMIN, slot_id="s1", generation=1,
+               charged=[], evidence_ref="verified")
         _error(owner, ErrorCode.INVALID_REQUEST, Operation.RECOVER, ADMIN, slot_id="s1", generation=1,
                charged=[{"lane": 4, "seq": 1}], evidence_ref="verified")
         assert owner.execute(_request(Operation.COMPLETE)).fields["state"] == "SETTLED"

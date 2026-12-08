@@ -348,9 +348,6 @@ class LinuxCoordinatorServiceTests(unittest.TestCase):
                                         slot_id=b, after_lane=0, limit=8), ErrorCode.DENIED)
         self.assertEqual(self._raw_reply(a, Listener.SETTLEMENT, Operation.FENCE,
                                         slot_id=b, generation=1), ErrorCode.DENIED)
-        self.assertEqual(self._call("admin", Operation.FENCE, slot_id=b, generation=1), ErrorCode.UNAVAILABLE)
-        self.assertEqual(self._call("admin", Operation.RECOVER, slot_id=b, generation=1,
-                                    charged=[], evidence_ref="synthetic"), ErrorCode.UNAVAILABLE)
         # Autonomous expiry while no new mutations arrive.
         self.assertEqual(self._lane(a, Operation.ACQUIRE, seq=2, wait_ms=0)["state"], "GRANTED")
         self.assertEqual(self._lane(b, Operation.ACQUIRE, seq=3, wait_ms=200)["state"], "QUEUED")
@@ -364,6 +361,16 @@ class LinuxCoordinatorServiceTests(unittest.TestCase):
                 sockets.enter_context(self._raw(Listener.ACQUIRE))
             self.assertEqual(self._lane(a, Operation.COMPLETE, seq=2, reason="RETIRED")["state"], "SETTLED")
             self.assertEqual(self._status()["active"], 0)
+        # The synthetic fixture has no application work in b. Fence the
+        # incarnation and attest its empty charged set; exact retry is stable.
+        fenced = self._result("admin", Operation.FENCE, slot_id=b, generation=1)
+        self.assertEqual(fenced["status"], "FENCED")
+        recovery = self._result("admin", Operation.RECOVER, slot_id=b, generation=1,
+                                charged=[], evidence_ref="synthetic")
+        self.assertEqual(recovery["status"], "CLOSED")
+        self.assertEqual(recovery["settled_count"], 0)
+        self.assertEqual(self._result("admin", Operation.RECOVER, slot_id=b, generation=1,
+                                     charged=[], evidence_ref="synthetic"), recovery)
         for name in _NONCES:
             self.assertEqual(self._result(name, Operation.CLOSE, **self._session(name))["status"], "CLOSED")
         # New incarnation, live grant and queue at controlled shutdown.

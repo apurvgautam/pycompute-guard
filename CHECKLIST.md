@@ -21,9 +21,9 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 2 — Shared Coordinator |
-| Active slices | P2-02a–j private primitives verified; client attempt and server transport underway; P2-03a RR in review; F-066 hosted rerun pending |
-| Latest verified commit | 5b6b99a (Windows type portability) |
-| GitHub push status | v0.1.0 release unchanged; prior CI 48010118355/48011123654 8/12, F-066 corrected locally/independently, hosted rerun pending |
+| Active slices | P2-02 owner and client attempt independent verification; server transport underway; P2-03a pure RR complete; integrated flags correction verified, hosted rerun pending |
+| Latest verified commit | 059fe0e (store flags integration) |
+| GitHub push status | Prior Windows attr errors fixed; integrated CI 48012863088 0/12 due store/flag interface F-067; exact adapter verified locally L-118, rerun pending |
 | Baseline | c6f33c9 |
 | Latest candidate | Published GitHub v0.1.0, tag f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw 69,720 repetitions, local sustained and limited Docker PASS; final public release ID 472169044 with exact verified wheel/sdist; both pip/uv tag installs PASS; PyPI deferred |
 | Next gate | P2-02 registration, authentication and retry-safe permit lifecycle; verified design is prerequisite, runtime evidence pending |
@@ -60,7 +60,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
 | P2-01 | D-04 decision recorded. Verify protocol state model, trust boundaries, identity, host budget source, and restart strategy before coding | COMPLETE | D-04 approved; three parallel design slices e14feb5, independent final PASS L-104 after F-062–064 corrections. [State](docs/design/08-coordinator-state.md), [transport](docs/design/08-coordinator-transport.md), [integration](docs/design/08-coordinator-integration.md). Implementation/deployment/performance evidence remains pending |
-| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | IN_PROGRESS | a–j private primitives PASS L-105–116, host Windows rerun pending; actual RPC client/server and durable state owner still required |
+| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | IN_PROGRESS | a–j private primitives PASS L-105–116; F-067 integrated adapter PASS L-118, CI rerun; owner/client in review, server underway, admin/real integration pending |
 | P2-03 | Global and project limits, fair scheduling, and bounded queues. Verify saturation, idle capacity reuse, project fairness, and local and global limits applied together | PENDING | — |
 | P2-04 | Outage and reconciliation. Verify process and worker crashes, missing completion, delayed messages, expired permits, dropped connections, and coordinator restarts without premature slot reuse | PENDING | — |
 | P2-05 | Native, Docker Compose, and hybrid examples and coordinator CLI. Verify default exposure, permissions, budgets, and operation without external state infrastructure | PENDING | — |
@@ -234,6 +234,8 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-114 | 2026-12-08 P2-02i revised protected store | e3b2679 / 7d8473541959da2ed7422296e6deef933c1c84ca | p202_store_impl (Sol high) | p202_store_verify_v2 (fresh Sol high) | PASS — actual isolated Linux nonroot 18 pass/1 skip; seven close faults retain lifetime lock until process exit, bounded quarantine 200 reopen refusals, sanitized cleanup/causal status, Mac refusal and strict mypy; actual durability/deployment not inferred; 5a12391 |
 | L-115 | 2026-12-08 P2-02j committed views | 2781fab / 6b39c199ff4f5aa3b22efffdcdab5d736496274d | p202_diagnostics_impl (Sol high) | p202_views_verify (fresh Sol high) | PASS — 213 focus, 1,874 independent scoped roundtrips incl negative clock/history/page, no mutations, strict mypy; owner authority still pending; 30ba19d |
 | L-116 | 2026-12-08 Windows typing correction | 2781fab / 298ff20d119d05a70cbae2b15178cdd595ade63a | p202_tls_impl (Sol high) | p202_portability_verify (fresh Sol high) | PASS — independently reproduced Windows attr-defined and fixed bounded capability/UID guard, full win32/native mypy 22 clean; isolated nonroot Linux 22 pass/2 skips, Mac 436 pass/16 skips/39 subtests; actual hosted matrix re-run pending; 5b6b99a |
+| L-117 | 2026-12-08 P2-03a pure RR policy | 2781fab / 554a8beed37815a57ed18c5e11a53b275151fef9 | p203_rr_impl (Sol high) | p203_rr_verify (fresh Sol high) | PASS — 119 focused schema/policy, mypy23; 12,000 independent decisions and ordered updates, 395 rank compactions; 144 fair grants gap3/share48; pure policy only, owner/benchmark pending; 68e93b1 |
+| L-118 | 2026-12-08 integrated flags adapter | 68e93b1 / cab2cafccaa175cc1f1d38067ef4f14de3448b07 | p202_store_impl (Sol high) | p202_store_adapter_verify (fresh Sol high) | PASS — CI 48012863088 0/12 after flags API changed, exact three adapter calls corrected, independent full native/win32/linux mypy25, 487 focused/34 skips/39 subtests, Linux 40 pass/3 skips. Installed full regression implementation 983 passed,34 skips,66 subtests; hosted rerun pending. 059fe0e |
 
 ## Parallel work and Git history
 
@@ -306,9 +308,10 @@ The main chat records each independent slice before dispatch and updates its sta
 | P2-02h bounded mailbox | p202_mailbox_impl (Sol high) | e7b7c5c, work/p202-mailbox | _coordinator_mailbox.py and tests/unit/test_coordinator_mailbox.py | COMPLETE L-112 | 2781fab | Included in main push |
 | P2-02i protected store | p202_store_impl (Sol high) | e3b2679, work/p202-ledger-store | _coordinator_store.py and tests/unit/test_coordinator_store.py | COMPLETE L-114 | 5a12391 | Included in main push |
 | P2-02j views | p202_diagnostics_impl (Sol high) | 2781fab, work/p202-diagnostics | _coordinator_views.py and tests/unit/test_coordinator_views.py | COMPLETE L-115 | 30ba19d | Included in main push |
-| P2-03a pure RR policy | p203_rr_impl (Sol high) | 2781fab, work/p203-rr-policy | _coordinator_policy.py and tests/unit/test_coordinator_policy.py; independent prerequisite for P2-02 ACQUIRE | IN_PROGRESS | — | — |
+| P2-03a pure RR policy | p203_rr_impl (Sol high) | 2781fab, work/p203-rr-policy | _coordinator_policy.py and tests/unit/test_coordinator_policy.py; independent prerequisite for P2-02 ACQUIRE | COMPLETE L-117 (pure policy only) | 68e93b1 | Included in main push |
 | P2-02k private client attempt | p202_client_attempt_impl (Sol high) | 30ba19d, work/p202-client-attempt | _coordinator_client.py and tests/unit/test_coordinator_client.py; DNS cleanup may block supported deployment | IN_PROGRESS | — | — |
 | P2-02l server transport | p202_server_transport_impl (Sol high) | 5b6b99a, work/p202-server-transport | _coordinator_transport.py and tests/unit/test_coordinator_transport.py; private fake owner | IN_PROGRESS | — | — |
+| P2-02m durable owner | p202_owner_impl (Sol high) | 68e93b1, work/p202-ledger-owner | _coordinator_owner.py and tests/unit/test_coordinator_owner.py; private owner operations, admin deferred | IN_REVIEW | — | — |
 
 ## New findings and requirements
 
@@ -382,3 +385,4 @@ Append a stable `F-001` style ID for each finding. Include a reproduction or rat
 | F-064 | Design defect, P2-01 | Protect settlement capacity from polling in handler/owner reserves; specify TLS SAN-only CA validation, HTTPX cookies/Host/response headers, secure opened-file checks and logical RPC deadline vs joined cleanup; preserve C12 | Original transport agent, high | COMPLETE | L-103 transport PASS and L-104 combined PASS, e14feb5; actual resource limits/runtime pending |
 | F-065 | Defect, P2-02i | Store cleanup errors must be sanitized and lock retained until confirmed SQLite close; test injected connection/FD cleanup and fail-closed process teardown | p202_store_impl, high | COMPLETE | L-114 revised verifier PASS, 5a12391 |
 | F-066 | Portability, P2-02 | Windows CI 48010118355/48011123654 type check fails all4 Windows for direct os.geteuid/O_DIRECTORY; use bounded capability checks and win32 mypy, no Linux weakening | Original files/TLS agent, high | IN_REVIEW | Authenticated exact failed logs, 8/12 each; L-116 correction 5b6b99a verified win32 mypy; hosted rerun pending |
+| F-067 | Integration defect, P2-02 | Store consumers of checked _linux_flags changed interface after parallel portability fix; fix all three call sites and rerun full native/win32/Linux mypy plus actual store/file/TLS | p202_store_impl, high | IN_REVIEW | CI 48012863088 0/12, L-118 adapter independently PASS 059fe0e; hosted rerun pending |

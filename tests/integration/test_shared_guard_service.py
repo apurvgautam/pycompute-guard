@@ -1,10 +1,10 @@
-"""Real private Linux shared guard integration (no public shared-mode API).
+"""Exercise the unreleased public shared client opt-in on Linux.
 
 Two enrolled guards use their real spawned worker pools and a separate local
 SQLite/TLS coordinator process. The observer clients are separate from the
 guard clients. Only the first COMPLETE is deliberately paused before transport
 to expose the result/settlement interval; no replies or retirement proofs are
-fabricated.
+fabricated. This fixture does not certify a deployment.
 """
 from __future__ import annotations
 
@@ -20,9 +20,8 @@ from unittest.mock import patch
 import pytest
 import test_coordinator_service as service_fixture
 
-from pycompute_guard import ComputeGuard, GuardConfig, OverloadedError, RunOptions
+from pycompute_guard import ComputeGuard, GuardConfig, OverloadedError, RunOptions, SharedConfig
 from pycompute_guard._coordinator_client import AttemptKind
-from pycompute_guard._coordinator_config import SharedConfig
 from pycompute_guard._coordinator_protocol import Operation, Result, build_request
 from pycompute_guard._coordinator_store import bootstrap_store, open_store
 from pycompute_guard._shared_rpc import _SharedRpc
@@ -109,13 +108,14 @@ def _local(guard, *, active, waiting):
 
 
 def _guard(fixture, name):
-    guard = ComputeGuard(GuardConfig(max_workers=1, max_queue=1, queue_timeout=None))
-    guard._configure_shared(SharedConfig(
-        **fixture.urls,
-        domain_id=fixture.config.domain_id, project_id=f"project-{name[-1]}",
-        slot_id=name, ca_file=str(fixture.ca), credential_file=str(fixture.directory / name),
-    ))
-    return guard
+    return ComputeGuard(
+        GuardConfig(max_workers=1, max_queue=1, queue_timeout=None),
+        shared=SharedConfig(
+            **fixture.urls,
+            domain_id=fixture.config.domain_id, project_id=f"project-{name[-1]}",
+            slot_id=name, ca_file=str(fixture.ca), credential_file=str(fixture.directory / name),
+        ),
+    )
 
 
 @pytest.mark.asyncio

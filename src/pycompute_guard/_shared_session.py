@@ -18,6 +18,8 @@ from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._shared_admission import AdmissionMode, claim_wait_ms
 from ._shared_lane import _LaneAttempt, _LaneHistory, _LaneObservation
 from ._shared_registration import RegistrationLifecycle
+from ._shared_trace import _SharedLaneKey
+from ._shared_rpc import _SharedRpc
 from .errors import OverloadedError, QueueTimeoutError
 
 if TYPE_CHECKING:
@@ -63,6 +65,8 @@ class _Lane:
     poll_due: float | None = None
     retry: float = _RETRY_SECONDS
     uncertain_reply: bool = False
+    trace_key: _SharedLaneKey | None = None
+    trace_rpc: int | None = None
 
 
 class _SharedSession:
@@ -80,6 +84,8 @@ class _SharedSession:
         self.guard = guard
         self.loop = guard._loop
         self.rpc = rpc
+        self.slot_id = identity.slot_id
+        self.generation = identity.generation
         self.lanes = [_Lane(_LaneHistory(receipt, i)) for i in range(1, identity.lanes + 1)]
         self.claims: dict[Record, _Lane] = {}
         self.gate = True
@@ -108,11 +114,17 @@ class _SharedSession:
         lane = next(lane for lane in self.lanes
                     if lane.record is None and lane.history.available)
         wait_ms = claim_wait_ms(record, mode, now=now)
-        lane.history.allocate(wait_ms)
+        seq = lane.history.allocate(wait_ms)
+        if self.guard._shared_trace is not None:
+            lane.trace_key = _SharedLaneKey(self.lanes.index(lane) + 1, seq, wait_ms)
         lane.record = record
         self.claims[record] = lane
         self.guard._reserve(record)
         self.guard._event("shared_preclaim", record, mode.name, time=now)
+        self.guard._shared_event("claim", record,
+                                 "ordinary" if mode is AdmissionMode.WAIT else (
+                                     "explicit_nowait" if record.queue_nowait else "forced_nowait"),
+                                 time=now)
         if lane.history.exhausted:
             # Never wrap or allow continued acquisitions in an exhausted
             # generation. Seal even the just allocated sequence.
@@ -122,6 +134,7 @@ class _SharedSession:
     def stop(self) -> None:
         if self.gate:
             self.gate = False
+            self.guard._shared_event("admission_stopped")
             self.guard._stop_admission(graceful=True)
         self.changed.set()
 
@@ -186,34 +199,66 @@ class _SharedSession:
         lane.replied = False
         lane.poll_due = None
         lane.uncertain_reply = False
-        lane.deadline = self.loop.time() + _RPC_SECONDS
+        issued_at = self.loop.time()
+        lane.deadline = issued_at + _RPC_SECONDS
         self._schedule(lane, lane.deadline, lambda: self._expired(lane, attempt))
+        trace = self.guard._shared_trace
+        traced_real = trace is not None and isinstance(self.rpc, _SharedRpc)
+        lane.trace_rpc = trace._new_rpc() if trace is not None else None
+        self.guard._shared_event("rpc_issue", lane.record, time=issued_at,
+                                 rpc_attempt=lane.trace_rpc, operation=op.name)
         # The task is not a caller child and it never accesses the record.
         def emit(reply: _Reply) -> None:
-            self.loop.call_soon_threadsafe(self._reply, lane, attempt, reply)
+            if trace is not None and not traced_real:
+                # Fake typed emission is NOT a validated transport receipt.
+                # Sample at callback entry, append only on the owner loop.
+                self.loop.call_soon_threadsafe(self._reply, lane, attempt, reply, self.loop.time())
+            else:
+                self.loop.call_soon_threadsafe(self._reply, lane, attempt, reply)
 
-        lane.task = self.loop.create_task(self.rpc.run(attempt.request, emit))
+        if traced_real:
+            assert isinstance(self.rpc, _SharedRpc)
+
+            def tap(event: str, reason: str | None, observed_at: float) -> None:
+                if lane.attempt is attempt:
+                    self.guard._shared_event(event, lane.record, reason, time=observed_at,
+                                             rpc_attempt=lane.trace_rpc, operation=op.name)
+
+            lane.task = self.loop.create_task(self.rpc.run_traced(attempt.request, emit, tap))
+        else:
+            lane.task = self.loop.create_task(self.rpc.run(attempt.request, emit))
         lane.task.add_done_callback(lambda task: self._joined(lane, attempt, task))
         self.guard._event("shared_rpc_send", lane.record, op.name)
 
     def _expired(self, lane: _Lane, attempt: _LaneAttempt) -> None:
         if lane.attempt is not attempt:
             return
+        self.guard._shared_event("rpc_deadline", lane.record,
+                                 "cleanup_overdue" if lane.replied else "logical_expiry",
+                                 rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name)
         if not lane.replied:
-            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE, source="owner_deadline")
         # Even after a reply, overdue physical cleanup closes the gate.
         self.stop()
         self.guard._advance()
 
-    def _reply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply) -> None:
-        if lane.attempt is not attempt or lane.replied or lane.poisoned:
+    def _reply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply,
+               emitted_at: float | None = None) -> None:
+        if lane.attempt is not attempt or lane.poisoned:
+            return
+        if emitted_at is not None:
+            self.guard._shared_event("rpc_logical_emit", lane.record,
+                                     "fake_typed_result" if isinstance(reply, Result) else "fake_typed_error",
+                                     observed_at=emitted_at, rpc_attempt=lane.trace_rpc,
+                                     operation=attempt.request.operation.name)
+        if lane.replied:
             return
         if self.loop.time() >= lane.deadline:
-            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE, source="owner_deadline")
         else:
-            self._apply(lane, attempt, reply)
+            self._apply(lane, attempt, reply, source="logical_reply")
 
-    def _apply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply) -> None:
+    def _apply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply, *, source: str) -> None:
         record = lane.record
         assert record is not None
         lane.replied = True
@@ -233,10 +278,21 @@ class _SharedSession:
         try:
             observation = lane.history.apply(attempt, reply, eligible=eligible)
         except ProtocolError:
+            self.guard._shared_event("rpc_apply", record, "protocol_error", observed_at=now,
+                                     rpc_attempt=lane.trace_rpc,
+                                     operation=attempt.request.operation.name)
             lane.poisoned = True
             self.stop()
         else:
             self.guard._event("shared_rpc_apply", record, observation.name, time=now)
+            if self.guard._shared_trace is not None:
+                applied_state = reply.fields.get("state") if isinstance(reply, Result) else None
+                self.guard._shared_event("rpc_apply", record, observation.name, observed_at=now,
+                                         rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name,
+                                         row_state=applied_state if isinstance(applied_state, str) else None)
+                if source != "logical_reply":
+                    self.guard._shared_event("rpc_uncertainty", record, source,
+                                             rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name)
             lane.uncertain_reply = observation is _LaneObservation.UNAVAILABLE
             if not lane.uncertain_reply:
                 # An authoritative, identity/history-checked result resets
@@ -246,6 +302,12 @@ class _SharedSession:
                 if row is not None and row.state == "QUEUED" and lane.history.proof is None:
                     lane.poll_due = now + random.uniform(_POLL_MIN_SECONDS, _POLL_MAX_SECONDS)
             status = lane.history.registration_status
+            if observation is _LaneObservation.TERMINAL_ACK:
+                row = lane.history.observed
+                assert row is not None
+                self.guard._shared_event("terminal_ack", record, row.reason,
+                                         rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name,
+                                         row_state=row.state)
             if status != "ACTIVE":
                 for item in self.lanes:
                     item.history.note_registration_status(status)
@@ -254,7 +316,11 @@ class _SharedSession:
                 self.stop()
             if observation is _LaneObservation.AUTHORIZED:
                 self.guard._remove_waiting(record, "grant_applied")
-                assert self.guard._authorize_dispatch(record, time=now)
+                authorized = self.guard._authorize_dispatch(record, time=now)
+                assert authorized
+                if authorized:
+                    self.guard._shared_event("grant_applied", record, observed_at=now, rpc_attempt=lane.trace_rpc,
+                                             operation=attempt.request.operation.name, row_state="GRANTED")
             elif observation is _LaneObservation.TERMINAL_ACK:
                 row = lane.history.observed
                 assert row is not None
@@ -278,12 +344,14 @@ class _SharedSession:
             joined = task.result() is True
         except BaseException:
             joined = False
+        self.guard._shared_event("rpc_join", lane.record, "joined" if joined else "unconfirmed",
+                                 rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name)
         if self.loop.time() >= lane.deadline:
             # The join callback can win the race with the deadline timer.
             # A logical reply is not evidence of timely physical cleanup.
             self._expired(lane, attempt)
         if not lane.replied:
-            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE, source="missing_logical_reply")
         if not joined:
             lane.poisoned = True
             self.stop()
@@ -295,6 +363,10 @@ class _SharedSession:
                 del self.claims[record]
                 lane.record = None
                 self.guard._release_active(record, "ledger_ack")
+                self.guard._shared_event("claim_release", record, "ledger_ack", lane=lane.trace_key,
+                                         rpc_attempt=lane.trace_rpc, operation=attempt.request.operation.name)
+                lane.trace_key = None
+                lane.trace_rpc = None
                 lane.poll_due = None
             elif lane.uncertain_reply:
                 # Transport uncertainty is not ledger progress. Back off

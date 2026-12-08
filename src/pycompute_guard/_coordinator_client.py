@@ -46,6 +46,7 @@ from ._coordinator_protocol import (
 )
 from ._coordinator_resolver import Resolver
 from ._coordinator_tls import build_client_tls_context
+from ._shared_trace import _RpcTraceTap
 from .errors import ConfigurationError, LifecycleError, UnavailableError
 
 try:
@@ -219,7 +220,8 @@ class CoordinatorClient:
             project_id=config.project_id,
         )
 
-    def attempt(self, request: Request, *, lanes: int | None = None) -> RpcAttempt:
+    def attempt(self, request: Request, *, lanes: int | None = None,
+                _trace_tap: _RpcTraceTap | None = None) -> RpcAttempt:
         check_request_scope(
             request, role=self._role, domain_id=self._domain_id,
             slot_id=self._slot_id, lanes=lanes,
@@ -228,7 +230,8 @@ class CoordinatorClient:
         reservation = lane if type(lane) is int else None
         if reservation in self._active:
             raise LifecycleError("Previous coordinator attempt cleanup has not joined")
-        attempt = RpcAttempt(self, request, lanes=lanes, reservation=reservation)
+        attempt = RpcAttempt(self, request, lanes=lanes, reservation=reservation,
+                             trace_tap=_trace_tap)
         self._active[reservation] = attempt
         return attempt
 
@@ -246,11 +249,13 @@ class RpcAttempt:
     def __init__(
         self, owner: CoordinatorClient, request: Request, *,
         lanes: int | None, reservation: int | None,
+        trace_tap: _RpcTraceTap | None = None,
     ) -> None:
         self._owner = owner
         self._request = request
         self._lanes = lanes
         self._reservation = reservation
+        self._trace_tap = trace_tap
         self._loop = asyncio.get_running_loop()
         self._deadline = self._loop.time() + RPC_DEADLINE_SECONDS
         self._started = False
@@ -272,6 +277,15 @@ class RpcAttempt:
     @property
     def cleanup_joined(self) -> bool:
         return self._cleanup_joined
+
+    def _trace_observation(self, event: str, reason: str | None = None) -> None:
+        if self._trace_tap is not None:
+            try:
+                self._trace_tap(event, reason, self._loop.time())
+            except Exception:
+                # Diagnostic failure is never a logical reply or a reason to
+                # skip physical cleanup.
+                pass
 
     def _stopped(self) -> bool:
         # A cancellation request can be pending on the wrapper while the
@@ -349,6 +363,7 @@ class RpcAttempt:
                                      headers=headers, content=body, extensions=extensions)
             if self._stopped():
                 return AttemptOutcome(AttemptKind.TIMEOUT)
+            self._trace_observation("rpc_http_send")
             response = await client.send(outgoing, stream=True, follow_redirects=False)
             if self._stopped():
                 return AttemptOutcome(AttemptKind.TIMEOUT)
@@ -373,6 +388,16 @@ class RpcAttempt:
                     request, reply, role=self._owner._role, slot_id=self._owner._slot_id,
                     project_id=self._owner._project_id, lanes=self._lanes,
                 )
+            # The validated response exists before explicit response/client
+            # cleanup below. HTTPX may internally finish closing its body
+            # stream earlier; this is parser completion, not raw arrival.
+            if self._trace_tap is not None:
+                # Allowlisted parsed row/status or error category only. A
+                # later owner timeout may discard even a GRANTED receipt.
+                state = reply.fields.get("state") if isinstance(reply, Result) else None
+                category = ("result:" + state if isinstance(state, str) else
+                            "result" if isinstance(reply, Result) else "error:" + reply.name)
+                self._trace_observation("rpc_validated_receipt", category)
             outcome = AttemptOutcome(AttemptKind.REPLY, reply)
         except (ProtocolError, httpx.RemoteProtocolError):
             outcome = AttemptOutcome(AttemptKind.PROTOCOL_ERROR)

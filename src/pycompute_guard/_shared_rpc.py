@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ._coordinator_protocol import ErrorCode, ProtocolError, Request, Result
+from ._shared_trace import _RpcTraceTap
 
 if TYPE_CHECKING:
     from ._coordinator_client import CoordinatorClient
@@ -52,17 +53,31 @@ class _SharedRpc:
         real attempt itself owns all HTTP/resolver work; cancellation never
         cancels or abandons that work.
         """
+        return await self._run(request, emit, None)
+
+    async def run_traced(self, request: Request, emit: Callable[[Result | ErrorCode], None],
+                         tap: _RpcTraceTap) -> bool:
+        """Private lane-only diagnostic tap; never changes reply eligibility."""
+        return await self._run(request, emit, tap)
+
+    async def _run(self, request: Request, emit: Callable[[Result | ErrorCode], None],
+                   tap: _RpcTraceTap | None) -> bool:
         from ._coordinator_client import AttemptKind
 
         loop = asyncio.get_running_loop()
         emitted = False
         delivery_failed = False
 
-        def emit_once(reply: Result | ErrorCode) -> None:
+        def emit_once(reply: Result | ErrorCode, *, validated: bool = False) -> None:
             nonlocal emitted, delivery_failed
             if emitted:
                 return
             emitted = True
+            if tap is not None:
+                try:
+                    tap("rpc_logical_emit", "validated_reply" if validated else "uncertainty", loop.time())
+                except Exception:
+                    pass
             try:
                 emit(reply)
             except Exception:
@@ -70,7 +85,8 @@ class _SharedRpc:
                 delivery_failed = True
 
         try:
-            attempt = self._client.attempt(request, lanes=self._lanes)
+            attempt = (self._client.attempt(request, lanes=self._lanes) if tap is None
+                       else self._client.attempt(request, lanes=self._lanes, _trace_tap=tap))
         except Exception:
             # Scope failure, duplicate reservation, or unexpected construction
             # failure: never issue a replacement or fabricate a rejection.
@@ -104,7 +120,7 @@ class _SharedRpc:
             if (outcome.kind == AttemptKind.REPLY and attempt.cleanup_joined
                     and loop.time() < attempt.deadline
                     and isinstance(outcome.reply, (Result, ErrorCode))):
-                emit_once(outcome.reply)
+                emit_once(outcome.reply, validated=True)
             else:
                 emit_once(ErrorCode.UNAVAILABLE)
                 if outcome.kind in (AttemptKind.PROTOCOL_ERROR, AttemptKind.CLEANUP_UNCONFIRMED):

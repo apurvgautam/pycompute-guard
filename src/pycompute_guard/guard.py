@@ -17,6 +17,7 @@ from ._coordinator_config import SharedConfig
 from ._executor import Executor, LauncherMismatch, Outcome
 from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._trace import _GuardTrace, _TraceKey
+from ._shared_trace import _SharedClientTrace, _SharedLaneKey
 from .config import GuardConfig, RunOptions, deadline
 from .errors import (
     ConfigurationError, InvalidCallableError, LifecycleError, OverloadedError,
@@ -90,6 +91,7 @@ class ComputeGuard:
         self._slots = 0
         self._queue_capacity = 0
         self._trace: _GuardTrace | None = None
+        self._shared_trace: _SharedClientTrace | None = None
         self._shared: _SharedSession | None = None
         self._shared_config: SharedConfig | None = None
         self._shared_rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None
@@ -124,6 +126,7 @@ class ComputeGuard:
                 or self._shared_config is not None):
             raise LifecycleError("Shared test attachment requires a fresh ready guard")
         self._shared = _SharedSession(self, registration, receipt, rpc)
+        self._shared_event("session_attached")
 
     def _event(self, event: str, record: Record | None = None, reason: str | None = None,
                *, key: _TraceKey | None = None, lane_taken_at: float | None = None,
@@ -138,12 +141,58 @@ class ComputeGuard:
                 record.response_deadline if record is not None else None, lane_taken_at, backend_at,
             )
 
-    @staticmethod
-    def _error_reason(error: Exception | None) -> str:
+        # Do not route new shared events into the original standalone schema.
+        # The shared stream reuses the backend observations and attempt key,
+        # rather than making the old parser interpret shared ownership.
+        if self._shared_trace is not None and event in (
+            "state", "reject", "queue_removed", "dispatch", "handoff", "dispatch_failed",
+            "submit_ack", "backend_observed", "deliver", "abandon", "uncertain",
+            "shutdown_proven", "shutdown_unproven",
+        ):
+            # A legacy event's time may be an earlier decision/deadline
+            # sample (e.g. terminal delivery following history application).
+            # Preserve it separately; shared owner append times stay ordered.
+            self._shared_event(event, record, reason, key=key, observed_at=time,
+                               lane_taken_at=lane_taken_at, backend_at=backend_at)
+
+    def _shared_event(self, event: str, record: Record | None = None,
+                      reason: str | None = None, *, key: _TraceKey | None = None,
+                      time: float | None = None, observed_at: float | None = None,
+                      lane: _SharedLaneKey | None = None, rpc_attempt: int | None = None,
+                      operation: str | None = None, row_state: str | None = None,
+                      lane_taken_at: float | None = None, backend_at: float | None = None) -> None:
+        trace = self._shared_trace
+        if trace is None or self._loop is None:
+            return
+        shared = self._shared
+        if shared is None and self._shared_config is None:
+            return
+        if shared is not None and record is not None and lane is None:
+            item = shared.claims.get(record)
+            lane = item.trace_key if item is not None else None
+        try:
+            trace._append(
+                self._loop.time() if time is None else time,
+                record.trace_key if record is not None else key, event, reason, self._state,
+                len(self._waiting), len(self._active), len(self._pending),
+                shared.slot_id if shared is not None else (
+                    self._shared_config.slot_id if self._shared_config is not None else None),
+                shared.generation if shared is not None else None, lane, rpc_attempt, operation,
+                record.queue_deadline if record is not None else None,
+                record.response_deadline if record is not None else None, observed_at,
+                lane_taken_at, backend_at, row_state,
+            )
+        except Exception:
+            # Instrumentation faults invalidate evidence, not ownership.
+            trace._drop()
+
+    def _error_reason(self, error: Exception | None) -> str:
         # Fixed categories only, never inspect exception text, user values
         # or attributes of worker-origin exceptions.
         if error is None:
             return "success"
+        if self._shared is not None and isinstance(error, OverloadedError):
+            return "overloaded"
         if isinstance(error, QueueTimeoutError):
             return "queue_timeout"
         if isinstance(error, ResponseTimeoutError):
@@ -162,7 +211,7 @@ class ComputeGuard:
 
     def _deliver(self, record: Record, value: Any = None, error: Exception | None = None,
                  *, cancelled: bool = False, time: float | None = None) -> None:
-        trace_delivery = self._trace is not None and not record.result.done()
+        trace_delivery = (self._trace is not None or self._shared_trace is not None) and not record.result.done()
         record.deliver(value, error)
         if self._shared is not None and not record.result_detached:
             # The requesting coroutine holds its own future reference.
@@ -209,6 +258,7 @@ class ComputeGuard:
                 self._release_active(record, reason)
             else:
                 self._remove_waiting(record, "disarmed")
+                self._shared_event("local_proof", record, proof.name)
                 self._shared.retire(record, proof)
 
     def _owner(self) -> None:
@@ -326,6 +376,7 @@ class ComputeGuard:
                     assert identity is not None
                     rpc.set_lanes(identity.lanes)
                     self._shared = _SharedSession(self, driver.registration, receipt, rpc)
+                    self._shared_event("session_attached")
         except BaseException as exc:
             if isinstance(exc, ConfigurationError):
                 self._resources = exc.report
@@ -365,6 +416,9 @@ class ComputeGuard:
         deadline(now, queue_timeout)
         deadline(now, response_timeout)
         key = self._trace._new_attempt() if self._trace is not None and self._loop is not None else None
+        if (key is None and self._shared_trace is not None and self._loop is not None
+                and (self._shared is not None or self._shared_config is not None)):
+            key = self._shared_trace._new_attempt()
         if self._state != "ready":
             if key is not None:
                 self._event("reject", reason="unavailable", key=key)
@@ -390,19 +444,29 @@ class ComputeGuard:
             result: asyncio.Future[tuple[Any, Exception | None]] = loop.create_future()
             record = Record(fn, args, kwargs, result, deadline(now, queue_timeout),
                             deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0)
-            check_admission(record, mode, now=now)
+            try:
+                check_admission(record, mode, now=now)
+            except (QueueTimeoutError, ResponseTimeoutError) as rejection:
+                self._shared_event("reject", record, self._error_reason(rejection), time=now)
+                raise
             self._ever_admitted = True
             if mode is AdmissionMode.WAIT:
                 self._waiting[record] = None
                 self._event("admit_queued", record, time=now)
+                self._shared_event("admit", record, "ordinary", time=now)
             else:
+                self._shared_event("admit", record, "explicit_nowait" if record.queue_nowait
+                                   else "forced_nowait", time=now)
                 self._shared.claim(record, mode, now)
             self._advance()
             try:
                 value, error = await asyncio.shield(result)
             except asyncio.CancelledError:
                 self._abandon(record)
+                self._shared_event("caller_resumed", record, "cancelled")
                 raise
+            if self._shared_trace is not None:
+                self._shared_event("caller_resumed", record, self._error_reason(error))
             if error is not None:
                 raise error
             return cast(R, value)
@@ -659,7 +723,7 @@ class ComputeGuard:
             # payload again. Discard references even if acceptance is
             # uncertain, without changing the charged claim or its proof.
             record.drop_payload()
-        if self._trace is not None:
+        if self._trace is not None or self._shared_trace is not None:
             self._event("submit_ack", record, reason or self._error_reason(error),
                         lane_taken_at=taken_at, backend_at=backend_at)
         if error is not None:
@@ -725,7 +789,7 @@ class ComputeGuard:
 
     def _outcome(self, record: Record, outcome: Outcome | None, value: Any, error: Exception | None,
                  observed_at: float | None = None) -> None:
-        if self._trace is not None:
+        if self._trace is not None or self._shared_trace is not None:
             self._event("backend_observed", record, self._error_reason(error), backend_at=observed_at)
         if record not in self._active or record.retirement is not None:
             return

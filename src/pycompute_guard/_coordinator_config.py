@@ -1,7 +1,7 @@
 """Pure, bounded coordinator configuration validation (no I/O or credentials).
 
-Internal foundation for Phase 2; the shared opt-in is not yet exposed by
-the package. Configured paths are validated here, not opened or trusted.
+SharedConfig is the public opt-in; the remaining types support internal
+coordinator configuration. Paths are validated here, not opened or trusted.
 """
 from __future__ import annotations
 

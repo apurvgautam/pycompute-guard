@@ -13,6 +13,7 @@ from threading import Lock
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, TypeVar, cast
 
+from ._coordinator_config import SharedConfig
 from ._executor import Executor, LauncherMismatch, Outcome
 from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._trace import _GuardTrace, _TraceKey
@@ -24,7 +25,6 @@ from .errors import (
 from .resources import ResourceReport
 
 if TYPE_CHECKING:
-    from ._coordinator_config import SharedConfig
     from ._coordinator_protocol import Result
     from ._shared_registration import RegistrationLifecycle
     from ._shared_registration_driver import _RegistrationDriver
@@ -35,10 +35,23 @@ R = TypeVar("R")
 GuardState = Literal["new", "starting", "ready", "closing", "closed", "failed"]
 
 
+class _MissingSharedDependency(ImportError):
+    """The optional shared extra was explicitly requested but is absent."""
+
+
 def _provision_shared_rpc(config: SharedConfig) -> _GuardRpc:
-    """Open explicit provisioning only for the private Linux shared path."""
+    """Provision the explicitly requested Linux shared path at startup."""
     if sys.platform != "linux":
         raise ConfigurationError("Shared coordinator mode requires Linux")
+    # Distinguish an absent optional extra from an unrelated import failure.
+    # Neither the package import nor standalone startup loads HTTPX.
+    try:
+        import httpx
+    except ModuleNotFoundError as exc:
+        if exc.name != "httpx":
+            raise
+        raise _MissingSharedDependency("Install pycompute-guard[shared] for coordinator HTTPS") from None
+
     from ._coordinator_client import CoordinatorClient
     from ._coordinator_files import ProtectedFilePolicy, _effective_uid
     from ._shared_rpc import _SharedRpc
@@ -52,7 +65,8 @@ def _provision_shared_rpc(config: SharedConfig) -> _GuardRpc:
 
 
 class ComputeGuard:
-    def __init__(self, config: GuardConfig | None = None) -> None:
+    def __init__(self, config: GuardConfig | None = None, *,
+                 shared: SharedConfig | None = None) -> None:
         if config is not None and not isinstance(config, GuardConfig):
             raise ConfigurationError("Expected GuardConfig")
         self._config = config or GuardConfig()
@@ -82,16 +96,16 @@ class ComputeGuard:
         self._registration_driver: _RegistrationDriver | None = None
         self._registration_close_requested = False
         self._ever_admitted = False
+        if shared is not None:
+            self._configure_shared(shared)
 
     def _configure_shared(self, config: SharedConfig, *,
                           rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None) -> None:
-        """Private one-shot pre-start wiring; deliberately not a public opt-in.
+        """One-shot pre-start wiring for explicit shared configuration.
 
         The factory injection is a private test seam. It supplies one adapter
         shared by registration and all lane attempts; it does not own admission.
         """
-        from ._coordinator_config import SharedConfig
-
         self._owner()
         if self._state != "new" or self._shared_config is not None:
             raise LifecycleError("Shared configuration requires a new guard")
@@ -102,7 +116,7 @@ class ComputeGuard:
 
     def _attach_shared_for_test(self, registration: RegistrationLifecycle,
                                 receipt: Result, rpc: _FakeRpc) -> None:
-        """Private integration harness; no public shared construction path."""
+        """Private integration harness, not the public startup path."""
         from ._shared_session import _SharedSession
 
         self._owner()
@@ -212,6 +226,11 @@ class ComputeGuard:
         return self._config
 
     @property
+    def shared(self) -> SharedConfig | None:
+        self._owner()
+        return self._shared_config
+
+    @property
     def state(self) -> GuardState:
         self._owner()
         return self._state
@@ -313,7 +332,7 @@ class ComputeGuard:
             elif self._executor.report is not None:
                 self._resources = self._executor.report
             self._fail()
-            if isinstance(exc, ConfigurationError):
+            if isinstance(exc, (ConfigurationError, _MissingSharedDependency)):
                 raise
             raise self._unavailable() from None
         if self._state == "starting":

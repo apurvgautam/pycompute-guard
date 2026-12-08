@@ -1,4 +1,5 @@
-"""Public standalone compute guard API."""
+"""Public compute guard API."""
+from ._coordinator_config import SharedConfig as SharedConfig
 from .config import GuardConfig as GuardConfig, RunOptions as RunOptions
 from .guard import ComputeGuard as ComputeGuard, GuardState as GuardState
 from .errors import (

@@ -1,11 +1,16 @@
-"""Synthetic local TLS-only tests of the private, IPv4 RPC attempt."""
+"""Synthetic local TLS-only tests of the private IPv4/DNS RPC attempt."""
 from __future__ import annotations
 
 import asyncio
+import os
+import socket
+import sys
+import threading
+import time
 import shutil
 import ssl
 import subprocess
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.cookiejar import Cookie, CookieJar
@@ -16,6 +21,7 @@ import httpx
 import pytest
 
 from pycompute_guard._coordinator_client import AttemptKind, CoordinatorClient, _DenyCookies
+from pycompute_guard._coordinator_resolver import Resolver
 from pycompute_guard._coordinator_protocol import (
     ErrorCode,
     Operation,
@@ -46,18 +52,50 @@ def tls(tmp_path_factory):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
         )
 
-    for name, san in (("valid", "IP:127.0.0.1"), ("wrong", "IP:127.0.0.2"),
-                      ("cn-only", None), ("other", "IP:127.0.0.1")):
+    for name, san, cn in (
+        ("valid", "IP:127.0.0.1", "127.0.0.1"),
+        ("wrong", "IP:127.0.0.2", "127.0.0.1"),
+        ("cn-only", None, "127.0.0.1"),
+        ("other", "IP:127.0.0.1", "127.0.0.1"),
+        ("dns", "DNS:service.invalid", "service.invalid"),
+        ("dns-wrong", "DNS:other.invalid", "service.invalid"),
+        ("dns-cn-only", None, "service.invalid"),
+        ("dns-ip-only", "IP:127.0.0.1", "service.invalid"),
+        ("localhost", "DNS:localhost", "localhost"),
+    ):
         # Synthetic self-signed deployment CA for each fixture. The client
         # always uses a fresh explicit trust context, never the system store.
         extras = [] if san is None else ["-addext", f"subjectAltName={san}"]
         openssl(
             "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-config", str(config), "-days", "2", "-subj", "/CN=127.0.0.1",
+            "-config", str(config), "-days", "2", "-subj", f"/CN={cn}",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign",
             *extras, "-keyout", f"{name}.key", "-out", f"{name}.pem",
         )
+
+    # Expired synthetic DNS SAN leaf, signed by the local fixture CA.
+    openssl("req", "-new", "-key", "dns.key", "-config", str(config),
+            "-subj", "/CN=service.invalid", "-out", "expired-dns.csr")
+    shutil.copyfile(directory / "dns.key", directory / "expired-dns.key")
+    (directory / "index.txt").touch()
+    (directory / "serial").write_text("1000\n", encoding="ascii")
+    ca_config = directory / "ca.cnf"
+    ca_config.write_text(
+        "[ca]\ndefault_ca=test\n[test]\ndatabase=index.txt\n"
+        "serial=serial\nnew_certs_dir=.\ndefault_md=sha256\npolicy=policy\n"
+        "[policy]\ncommonName=supplied\n"
+        "[leaf]\nbasicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:service.invalid\n",
+        encoding="ascii",
+    )
+    openssl(
+        "ca", "-batch", "-notext", "-config", str(ca_config),
+        "-cert", "dns.pem", "-keyfile", "dns.key",
+        "-in", "expired-dns.csr", "-out", "expired-dns.pem", "-extensions", "leaf",
+        "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
+    )
 
     def client(name="valid"):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -135,7 +173,7 @@ class Seen:
 
 
 @asynccontextmanager
-async def endpoints(context, responder):
+async def endpoints(context, responder, *, bind_ports=(0, 0, 0)):
     """Three ephemeral loopback listeners; join tracked synthetic handlers."""
     seen = []
     pending = set()
@@ -172,7 +210,7 @@ async def endpoints(context, responder):
         for i in range(3):
             def accepted(reader, writer, endpoint=i):
                 asyncio.create_task(handle(endpoint, reader, writer))
-            listeners.append(await asyncio.start_server(accepted, "127.0.0.1", 0, ssl=context))
+            listeners.append(await asyncio.start_server(accepted, "127.0.0.1", bind_ports[i], ssl=context))
         ports = tuple(listener.sockets[0].getsockname()[1] for listener in listeners)
         yield ports, seen
     finally:
@@ -263,11 +301,14 @@ async def test_fixed_one_attempt_fresh_client_cookie_policy_and_no_dns(tls, monk
 
 
 @pytest.mark.asyncio
-async def test_dns_refuses_before_attempt_and_insecure_context_rejected(tls):
+async def test_dns_construction_pure_nonlinux_refusal_and_insecure_context_rejected(tls):
     client, _ = tls
     with patch("socket.getaddrinfo", side_effect=AssertionError("DNS was used")):
-        with pytest.raises(UnavailableError, match="DNS transport cleanup"):
+        if sys.platform == "linux":
             make_client((10001, 10002, 10003), client(), hostname="service.invalid")
+        else:
+            with pytest.raises(UnavailableError, match="requires Linux"):
+                make_client((10001, 10002, 10003), client(), hostname="service.invalid")
     context = client()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
@@ -531,3 +572,489 @@ async def test_stalled_local_tls_handshake_phase_timeout_closes_tcp(tls):
             server_task.cancel()
         if server_task is not None:
             await asyncio.gather(server_task, return_exceptions=True)
+
+
+linux_dns = pytest.mark.skipif(sys.platform != "linux", reason="Linux DNS candidate only")
+DNS_HOST = "service.invalid"
+
+
+def ipv4_rows(port, *addresses):
+    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, port))
+            for address in addresses]
+
+
+def checked_lookup(host, port, family, kind, protocol, flags):
+    assert host == DNS_HOST
+    assert type(port) is int
+    assert (family, kind, protocol, flags) == (
+        socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, socket.AI_NUMERICSERV,
+    )
+    worker = threading.current_thread()
+    assert worker.name == "pcg-coordinator-resolver"
+    assert worker.daemon is False
+    return ipv4_rows(port, "127.0.0.1")
+
+
+async def wait_for_condition(predicate, timeout=2.0):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(.002)
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_dns_original_sni_and_host_all_routes_no_second_lookup_and_fresh_clients(tls, monkeypatch):
+    client_context, server_context = tls
+    seen_sni = []
+    context = server_context("dns")
+    context.set_servername_callback(lambda sock, name, context: seen_sni.append(name))
+    lookups = []
+    workers = []
+    jars = []
+    observed_requests = []
+    real_client_send = httpx.AsyncClient.send
+    real_client = httpx.AsyncClient
+
+    def lookup(*args):
+        lookups.append(args)
+        workers.append(threading.current_thread())
+        row = checked_lookup(*args)
+        # Exactly the post-return cardinality cap; duplicate entries allowed,
+        # but they must still produce one connection attempt.
+        return row * 32
+
+    async def tracked_send(client, request, **kwargs):
+        assert not workers[-1].is_alive()
+        assert request.url.host == "127.0.0.1"
+        assert request.extensions["sni_hostname"] == DNS_HOST
+        observed_requests.append(request)
+        return await real_client_send(client, request, **kwargs)
+
+    def tracked_client(*args, **kwargs):
+        assert not workers[-1].is_alive()
+        jars.append(kwargs["cookies"])
+        return real_client(*args, **kwargs)
+
+    async def respond(request, writer):
+        operation = Operation(request.path)
+        reply = registration_result() if operation == Operation.REGISTRATION_STATUS else lane_result(operation)
+        # First attempt in each class sees a prohibited cookie; the next
+        # fresh attempt must not send or retain it.
+        extra = b"Set-Cookie: synthetic=secret; Secure\r\n" if len(observed_requests) <= 3 else b""
+        writer.write(encoded_reply(reply, extra=extra))
+        await writer.drain()
+
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(key, "http://127.0.0.1:1")
+    monkeypatch.setenv("SSL_CERT_FILE", "/synthetic-missing-ca")
+    async with endpoints(context, respond) as (ports, seen):
+        rpc = make_client(ports, client_context("dns"), hostname="SERVICE.INVALID")
+        baseline_threads = len(os.listdir("/proc/self/task"))
+        baseline_fds = len(os.listdir("/proc/self/fd"))
+        with (
+            patch("socket.getaddrinfo", side_effect=lookup),
+            patch.object(asyncio.get_running_loop(), "getaddrinfo", side_effect=AssertionError("Second DNS")),
+            patch.object(httpx.AsyncClient, "send", tracked_send),
+            patch("pycompute_guard._coordinator_client.httpx.AsyncClient", side_effect=tracked_client),
+        ):
+            requests = [lane_request(), registration_request(), lane_request(Operation.CANCEL)] * 2
+            for i, request in enumerate(requests):
+                attempt = rpc.attempt(request, lanes=2)
+                outcome = await attempt.run()
+                assert attempt.cleanup_joined
+                assert outcome.kind == (AttemptKind.PROTOCOL_ERROR if i < 3 else AttemptKind.REPLY)
+                assert not workers[-1].is_alive()
+                assert not len(jars[-1])
+        assert len({id(worker) for worker in workers}) == 6
+        assert [row[1] for row in lookups] == list(ports) * 2
+        assert seen_sni == [DNS_HOST] * 6
+        assert len(seen) == 6
+        for received, request, listener in zip(seen, requests, [0, 1, 2] * 2):
+            assert received.endpoint == listener
+            assert received.headers[b"host"] == f"{DNS_HOST}:{ports[listener]}".encode()
+            assert b"cookie" not in received.headers
+            assert parse_request(request.operation, received.body) == request
+        await wait_for_condition(lambda: len(os.listdir("/proc/self/fd")) <= baseline_fds)
+        assert len(os.listdir("/proc/self/task")) == baseline_threads
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_actual_linux_localhost_resolver_and_default_port_authority(tls):
+    client_context, server_context = tls
+    calls = []
+    workers = []
+    original_lookup = socket.getaddrinfo
+    context = server_context("localhost")
+    sni = []
+    context.set_servername_callback(lambda sock, name, context: sni.append(name))
+
+    def lookup(*args):
+        assert args == ("localhost", 443, socket.AF_INET, socket.SOCK_STREAM,
+                        socket.IPPROTO_TCP, socket.AI_NUMERICSERV)
+        calls.append(args)
+        workers.append(threading.current_thread())
+        return original_lookup(*args)
+
+    async def respond(request, writer):
+        writer.write(encoded_reply(registration_result()))
+        await writer.drain()
+
+    # Real libc/NSS lookup is only localhost from the isolated test namespace;
+    # no external DNS service or target is used.
+    try:
+        async with endpoints(context, respond, bind_ports=(0, 443, 0)) as (ports, seen):
+            with (
+                patch("socket.getaddrinfo", side_effect=lookup),
+                patch.object(asyncio.get_running_loop(), "getaddrinfo",
+                             side_effect=AssertionError("Second DNS")),
+            ):
+                rpc = make_client(ports, client_context("localhost"), hostname="localhost")
+                attempt = rpc.attempt(registration_request())
+                result = await attempt.run()
+                assert result.kind == AttemptKind.REPLY
+                assert attempt.cleanup_joined
+            assert len(calls) == 1 and not workers[0].is_alive()
+            assert sni == ["localhost"]
+            assert seen[0].headers[b"host"] == b"localhost:443"
+    except OSError as exc:
+        # Binding a privileged/default port can be unavailable outside the
+        # isolated root-run Linux fixture; do not use an external endpoint.
+        if exc.errno in (13, 98):
+            pytest.skip("Local port 443 not available")
+        raise
+
+
+@linux_dns
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity,trust", [
+    ("dns-ip-only", "dns-ip-only"), ("dns-cn-only", "dns-cn-only"),
+    ("dns-wrong", "dns-wrong"), ("dns", "other"), ("expired-dns", "dns"),
+])
+async def test_dns_certificate_must_authenticate_original_host_not_ip(tls, identity, trust):
+    client_context, server_context = tls
+
+    async def respond(request, writer):
+        raise AssertionError("Invalid DNS identity received a request")
+
+    async with endpoints(server_context(identity), respond) as (ports, seen):
+        with patch("socket.getaddrinfo", side_effect=checked_lookup) as lookup:
+            rpc = make_client(ports, client_context(trust), hostname=DNS_HOST)
+            attempt = rpc.attempt(registration_request())
+            outcome = await attempt.run()
+            assert lookup.call_count == 1
+        assert outcome.kind == AttemptKind.UNAVAILABLE and outcome.reply is None
+        assert attempt.cleanup_joined
+        assert not seen
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_late_dns_lookup_retains_lane_independent_settlement_and_retries_fresh(tls):
+    client_context, server_context = tls
+    entered = threading.Event()
+    release = threading.Event()
+    threads = []
+    calls = []
+
+    async def respond(request, writer):
+        operation = Operation(request.path)
+        writer.write(encoded_reply(lane_result(operation, lane=2 if operation == Operation.CANCEL else 1)))
+        await writer.drain()
+
+    async with endpoints(server_context("dns"), respond) as (ports, seen):
+        baseline_threads = len(os.listdir("/proc/self/task"))
+        rpc = make_client(ports, client_context("dns"), hostname=DNS_HOST)
+
+        def lookup(*args):
+            calls.append(args)
+            threads.append(threading.current_thread())
+            result = checked_lookup(*args)
+            if args[1] == ports[0] and not release.is_set():
+                entered.set()
+                assert release.wait(10), "Resolver fixture was not released"
+            return result
+
+        with patch("socket.getaddrinfo", side_effect=lookup):
+            request = lane_request()
+            attempt = rpc.attempt(request, lanes=2)
+            task = asyncio.create_task(attempt.run())
+            try:
+                await wait_for_condition(entered.is_set)
+                assert not attempt.cleanup_joined
+                assert len(os.listdir("/proc/self/task")) == baseline_threads + 1
+                # Another lane's independently reserved settlement finishes
+                # while the acquire's thread is physically blocked.
+                other = rpc.attempt(lane_request(Operation.CANCEL, lane=2), lanes=2)
+                assert (await other.run()).kind == AttemptKind.REPLY
+                assert other.cleanup_joined
+                await wait_for_condition(lambda: attempt.outcome is not None, timeout=3)
+                assert attempt.outcome.kind == AttemptKind.TIMEOUT
+                assert not attempt.cleanup_joined and not task.done()
+                assert threads[0].is_alive()
+                assert [item.endpoint for item in seen] == [2]
+                with pytest.raises(LifecycleError):
+                    rpc.attempt(request, lanes=2)
+                assert len(calls) == 2
+            finally:
+                release.set()
+                result = await task
+            assert result.kind == AttemptKind.TIMEOUT and result.reply is None
+            assert attempt.cleanup_joined
+            assert not threads[0].is_alive()
+            # Same authorized logical identity may reconcile only after true
+            # cleanup. Resolution is fresh, not cached from the late result.
+            retry = rpc.attempt(request, lanes=2)
+            assert (await retry.run()).kind == AttemptKind.REPLY
+            assert retry.cleanup_joined
+        assert [item.endpoint for item in seen] == [2, 0]
+        assert len(calls) == 3
+        assert len(os.listdir("/proc/self/task")) == baseline_threads
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_notification_is_not_thread_exit_repeated_owner_cancel_still_joins(tls):
+    client_context, server_context = tls
+    loop = asyncio.get_running_loop()
+    original_notify = loop.call_soon_threadsafe
+    notified = threading.Event()
+    release = threading.Event()
+    workers = []
+
+    def notify(callback, *args, **kwargs):
+        handle = original_notify(callback, *args, **kwargs)
+        worker = threading.current_thread()
+        if worker.name == "pcg-coordinator-resolver":
+            workers.append(worker)
+            notified.set()
+            assert release.wait(10), "Resolver fixture was not released"
+        return handle
+
+    async def respond(request, writer):
+        raise AssertionError("Cancelled lookup started HTTPS")
+
+    async with endpoints(server_context("dns"), respond) as (ports, seen):
+        rpc = make_client(ports, client_context("dns"), hostname=DNS_HOST)
+        with (
+            patch("socket.getaddrinfo", side_effect=checked_lookup) as lookup,
+            patch.object(loop, "call_soon_threadsafe", side_effect=notify),
+        ):
+            attempt = rpc.attempt(registration_request())
+            task = asyncio.create_task(attempt.run())
+            try:
+                await wait_for_condition(notified.is_set)
+                await wait_for_condition(lambda: attempt._resolver._complete.done())
+                assert workers[0].is_alive()
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                await wait_for_condition(lambda: attempt.outcome is not None)
+                assert attempt.outcome.kind == AttemptKind.CANCELLED
+                assert not attempt.cleanup_joined and not task.done()
+                assert not seen and workers[0].is_alive()
+                with pytest.raises(LifecycleError):
+                    rpc.attempt(registration_request())
+                assert lookup.call_count == 1
+            finally:
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert attempt.cleanup_joined and not workers[0].is_alive()
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_deadline_before_helper_start_and_after_physical_join_precludes_https(tls, monkeypatch):
+    client_context, server_context = tls
+    async def respond(request, writer):
+        raise AssertionError("Late attempt started HTTPS")
+    async with endpoints(server_context("dns"), respond) as (ports, seen):
+        rpc = make_client(ports, client_context("dns"), hostname=DNS_HOST)
+        monkeypatch.setattr("pycompute_guard._coordinator_client.RPC_DEADLINE_SECONDS", .1)
+        with patch("socket.getaddrinfo", side_effect=checked_lookup) as lookup:
+            expired = rpc.attempt(registration_request())
+            await asyncio.sleep(.12)
+            assert (await expired.run()).kind == AttemptKind.TIMEOUT and expired.cleanup_joined
+            assert lookup.call_count == 0
+
+            original_init = Resolver.__init__
+            def slow_constructor(self, *args):
+                original_init(self, *args)
+                time.sleep(.12)
+            with patch.object(Resolver, "__init__", slow_constructor):
+                before_start = rpc.attempt(registration_request())
+                assert (await before_start.run()).kind == AttemptKind.TIMEOUT
+                assert before_start.cleanup_joined
+                assert lookup.call_count == 0
+
+            original_resolve = Resolver.resolve
+            ready = asyncio.Event()
+            release = asyncio.Event()
+            async def paused_after_join(self):
+                result = await original_resolve(self)
+                assert self.cleanup_joined
+                ready.set()
+                await release.wait()
+                return result
+            monkeypatch.setattr("pycompute_guard._coordinator_client.RPC_DEADLINE_SECONDS", .3)
+            with patch.object(Resolver, "resolve", paused_after_join):
+                after_join = rpc.attempt(registration_request())
+                task = asyncio.create_task(after_join.run())
+                try:
+                    await asyncio.wait_for(ready.wait(), timeout=1)
+                    await wait_for_condition(lambda: after_join.outcome is not None)
+                    assert after_join.outcome.kind == AttemptKind.TIMEOUT
+                    assert not after_join.cleanup_joined
+                    assert lookup.call_count == 1
+                finally:
+                    release.set()
+                    result = await task
+                assert result.kind == AttemptKind.TIMEOUT and after_join.cleanup_joined
+        assert not seen
+
+
+@linux_dns
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["start", "notify", "join", "unexpected"])
+async def test_resolver_ownership_faults_poison_reservation(tls, fault):
+    client_context, server_context = tls
+    workers = []
+    async def respond(request, writer):
+        raise AssertionError("Unconfirmed resolver ownership started HTTP")
+    async with endpoints(server_context("dns"), respond) as (ports, seen):
+        rpc = make_client(ports, client_context("dns"), hostname=DNS_HOST)
+        marker = "synthetic-sensitive-resolver-error"
+
+        def lookup(*args):
+            workers.append(threading.current_thread())
+            if fault == "unexpected":
+                raise RuntimeError(marker)
+            return checked_lookup(*args)
+
+        def boom(*args, **kwargs):
+            raise OSError(marker)
+
+        if fault == "start":
+            failure = patch.object(threading.Thread, "start", boom)
+        elif fault == "join":
+            failure = patch.object(threading.Thread, "join", boom)
+        elif fault == "notify":
+            failure = patch.object(asyncio.get_running_loop(), "call_soon_threadsafe", boom)
+        else:
+            failure = nullcontext()
+        with patch("socket.getaddrinfo", side_effect=lookup), failure:
+            attempt = rpc.attempt(registration_request())
+            result = await attempt.run()
+        assert result.kind == AttemptKind.CLEANUP_UNCONFIRMED
+        assert result.reply is None and marker not in repr(result)
+        assert not attempt.cleanup_joined
+        assert not seen
+        assert all(not worker.is_alive() for worker in workers)
+        with pytest.raises(LifecycleError):
+            rpc.attempt(registration_request())
+
+
+@linux_dns
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [
+    "gaierror", "empty", "overcap", "wrong-port", "wrong-family",
+    "wrong-kind", "wrong-proto", "noncanonical", "malformed", "bad-second-row",
+])
+async def test_invalid_lookup_result_no_http_but_ordinary_failure_joined(tls, kind):
+    client_context, _ = tls
+    workers = []
+    def lookup(*args):
+        workers.append(threading.current_thread())
+        row = checked_lookup(*args)[0]
+        port = args[1]
+        if kind == "gaierror":
+            raise socket.gaierror(socket.EAI_NONAME, "synthetic-sensitive-nxdomain")
+        return {
+            "empty": [],
+            "overcap": [row] * 33,
+            "wrong-port": ipv4_rows(port + 1, "127.0.0.1"),
+            "wrong-family": [(socket.AF_INET6, *row[1:])],
+            "wrong-kind": [(row[0], socket.SOCK_DGRAM, *row[2:])],
+            "wrong-proto": [(row[0], row[1], socket.IPPROTO_UDP, *row[3:])],
+            "noncanonical": ipv4_rows(port, "127.000.0.1"),
+            "malformed": [("unexpected",)],
+            "bad-second-row": [row, *ipv4_rows(port, "::1")],
+        }[kind]
+
+    rpc = make_client((10001, 10002, 10003), client_context("dns"), hostname=DNS_HOST)
+    with (
+        patch("socket.getaddrinfo", side_effect=lookup) as resolve,
+        patch("pycompute_guard._coordinator_client.httpx.AsyncClient",
+              side_effect=AssertionError("Resolver failure attempted HTTP")) as http_client,
+    ):
+        attempt = rpc.attempt(registration_request())
+        result = await attempt.run()
+        assert resolve.call_count == 1
+        http_client.assert_not_called()
+    assert attempt.cleanup_joined and result.kind == AttemptKind.UNAVAILABLE
+    assert result.reply is None and not workers[0].is_alive()
+    rpc.attempt(registration_request())
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_dns_first_address_only_no_connection_fallback(tls):
+    client_context, server_context = tls
+    addresses = []
+    loop = asyncio.get_running_loop()
+    original_connect = loop.create_connection
+
+    async def connect(*args, **kwargs):
+        addresses.append((args[1], args[2]))
+        return await original_connect(*args, **kwargs)
+
+    async def respond(request, writer):
+        raise AssertionError("Second address attempted")
+    async with endpoints(server_context("dns"), respond) as (ports, seen):
+        def lookup(*args):
+            checked_lookup(*args)
+            return ipv4_rows(args[1], "127.0.0.2", "127.0.0.1")
+        rpc = make_client(ports, client_context("dns"), hostname=DNS_HOST)
+        with (
+            patch("socket.getaddrinfo", side_effect=lookup) as resolve,
+            patch.object(loop, "create_connection", side_effect=connect),
+        ):
+            attempt = rpc.attempt(registration_request())
+            result = await attempt.run()
+        assert result.kind == AttemptKind.UNAVAILABLE and attempt.cleanup_joined
+        assert addresses == [("127.0.0.2", ports[1])]
+        assert resolve.call_count == 1 and not seen
+
+
+@linux_dns
+@pytest.mark.asyncio
+async def test_pending_wrapper_cancel_after_join_blocks_client_creation(tls):
+    client_context, _ = tls
+    rpc = make_client((10001, 10002, 10003), client_context("dns"), hostname=DNS_HOST)
+    resolve = Resolver.resolve
+    task = None
+
+    async def cancel_at_join(self):
+        result = await resolve(self)
+        assert self.cleanup_joined
+        # The exchange returns from its resolver in this loop turn before
+        # the wrapper has processed the cancellation exception.
+        assert task is not None
+        task.cancel()
+        return result
+
+    with (
+        patch("socket.getaddrinfo", side_effect=checked_lookup) as lookup,
+        patch.object(Resolver, "resolve", cancel_at_join),
+        patch("pycompute_guard._coordinator_client.httpx.AsyncClient",
+              side_effect=AssertionError("Cancelled attempt created HTTP client")) as http_client,
+    ):
+        attempt = rpc.attempt(registration_request())
+        task = asyncio.create_task(attempt.run())
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert lookup.call_count == 1
+        http_client.assert_not_called()
+    assert attempt.cleanup_joined
+    assert attempt.outcome.kind == AttemptKind.CANCELLED

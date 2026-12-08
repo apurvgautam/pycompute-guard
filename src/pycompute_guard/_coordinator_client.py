@@ -1,14 +1,15 @@
-"""Private one-attempt coordinator HTTPS client (IPv4-only foundation).
+"""Private one-attempt coordinator HTTPS client (Linux DNS/IPv4 foundation).
 
 An owner must reserve its lane/lifecycle operation before constructing an
 attempt, and independently disarm it at the exposed absolute deadline. A
 timeout is a logical decision, never proof that the request did not commit.
 The attempt remains accounted until its transport cleanup positively joins.
 
-HTTPX's public API provides per-phase timeouts, not a cancellable, joined
-system resolver. DNS names are currently refused; no name-to-IP substitution,
-SNI override, ambient resolver workaround or insecure fallback is permitted.
-DNS deployments remain blocked pending bounded resolver/backend certification.
+A Linux DNS origin uses one owned, positively joined IPv4 resolver thread
+before the HTTP attempt. The numeric connection preserves the original Host
+authority and verified DNS SAN identity using HTTPX's public sni_hostname
+extension. Deployment/backend resource and performance certification is still
+required; no universal NSS bound or public DNS support claim follows.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import asyncio
 import ipaddress
 import re
 import ssl
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -42,6 +44,7 @@ from ._coordinator_protocol import (
     encode_request,
     parse_response,
 )
+from ._coordinator_resolver import Resolver
 from ._coordinator_tls import build_client_tls_context
 from .errors import ConfigurationError, LifecycleError, UnavailableError
 
@@ -163,13 +166,17 @@ class CoordinatorClient:
         hosts = {origin[8:].rsplit(":", 1)[0] for origin in origins}
         if len(hosts) != 1 or len(set(origins)) != 3:
             raise ConfigurationError("Invalid coordinator origins")
-        # Verified candidate backend path uses the literal address and no
-        # getaddrinfo. Hostnames are not silently resolved or remapped.
+        # Numeric origins bypass the helper. The candidate explicit DNS
+        # lookup path is Linux-only and never falls back to ambient HTTPX DNS.
         host = next(iter(hosts))
         try:
             ipaddress.IPv4Address(host)
         except ValueError:
-            raise UnavailableError("Coordinator DNS transport cleanup is not certified") from None
+            if sys.platform != "linux":
+                raise UnavailableError("Coordinator DNS transport requires Linux") from None
+            self._dns_host: str | None = host
+        else:
+            self._dns_host = None
         if (
             not ssl.HAS_NEVER_CHECK_COMMON_NAME
             or ssl_context.protocol != ssl.PROTOCOL_TLS_CLIENT
@@ -250,6 +257,9 @@ class RpcAttempt:
         self._stop_requested = False
         self._cleanup_joined = False
         self._outcome: AttemptOutcome | None = None
+        self._resolver: Resolver | None = None
+        self._runner: asyncio.Task[object] | None = None
+        self._runner_cancel_count = 0
 
     @property
     def deadline(self) -> float:
@@ -264,7 +274,15 @@ class RpcAttempt:
         return self._cleanup_joined
 
     def _stopped(self) -> bool:
-        return self._stop_requested or self._loop.time() >= self.deadline
+        # A cancellation request can be pending on the wrapper while the
+        # exchange resumes from resolution. Observe it before starting HTTP,
+        # even if run() has not yet received CancelledError and set its flag.
+        return (
+            self._stop_requested
+            or self._loop.time() >= self.deadline
+            or (self._runner is not None
+                and self._runner.cancelling() > self._runner_cancel_count)
+        )
 
     async def _exchange(self) -> AttemptOutcome:
         """Never detached. Let HTTPX finish its own timeout/close pathway.
@@ -284,6 +302,29 @@ class RpcAttempt:
         try:
             if self._stopped():
                 return AttemptOutcome(AttemptKind.TIMEOUT)
+            request = self._request
+            origin = self._owner._origins[ROUTES[request.operation].listener]
+            destination = origin
+            extensions: dict[str, str] = {}
+            dns_host = self._owner._dns_host
+            if dns_host is not None:
+                port = int(origin.rsplit(":", 1)[1])
+                self._resolver = Resolver(dns_host, port)
+                # Construction does not start the thread. Do not start any
+                # work after the deadline/owner cancellation has won.
+                if self._stopped():
+                    self._resolver = None
+                    return AttemptOutcome(AttemptKind.TIMEOUT)
+                address = await self._resolver.resolve()
+                if not self._resolver.cleanup_joined:
+                    return AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
+                self._resolver = None
+                if self._stopped():
+                    return AttemptOutcome(AttemptKind.TIMEOUT)
+                if address is None:
+                    return AttemptOutcome(AttemptKind.UNAVAILABLE)
+                destination = f"https://{address}:{port}"
+                extensions["sni_hostname"] = dns_host
             context = self._owner._ssl_context
             limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
             transport = httpx.AsyncHTTPTransport(
@@ -296,8 +337,6 @@ class RpcAttempt:
                 limits=limits, proxy=None, follow_redirects=False, transport=transport,
                 cookies=jar, timeout=httpx.Timeout(_PHASE_TIMEOUT_SECONDS),
             )
-            request = self._request
-            origin = self._owner._origins[ROUTES[request.operation].listener]
             body = encode_request(request)
             headers = {
                 "Host": origin[8:], "Content-Type": "application/json",
@@ -306,8 +345,8 @@ class RpcAttempt:
                 "User-Agent": "pycompute-guard/1",
                 "Authorization": "Bearer " + self._owner._credential.decode("ascii"),
             }
-            outgoing = httpx.Request("POST", origin + request.operation.value,
-                                     headers=headers, content=body)
+            outgoing = httpx.Request("POST", destination + request.operation.value,
+                                     headers=headers, content=body, extensions=extensions)
             if self._stopped():
                 return AttemptOutcome(AttemptKind.TIMEOUT)
             response = await client.send(outgoing, stream=True, follow_redirects=False)
@@ -363,6 +402,8 @@ class RpcAttempt:
                     await transport.aclose()
             except (Exception, asyncio.CancelledError):
                 cleanup_ok = False
+            if self._resolver is not None and not self._resolver.cleanup_joined:
+                cleanup_ok = False
             self._cleanup_joined = cleanup_ok
         if not cleanup_ok:
             return AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
@@ -372,6 +413,9 @@ class RpcAttempt:
         if self._started or asyncio.get_running_loop() != self._loop:
             raise LifecycleError("Coordinator attempt cannot be run twice or on another loop")
         self._started = True
+        self._runner = asyncio.current_task()
+        if self._runner is not None:
+            self._runner_cancel_count = self._runner.cancelling()
         task = self._loop.create_task(self._exchange())
         cancelled = False
         try:
@@ -408,5 +452,6 @@ class RpcAttempt:
                 raise asyncio.CancelledError()
             return self._outcome
         finally:
+            self._runner = None
             if self._cleanup_joined and task.done() and not task.cancelled():
                 del self._owner._active[self._reservation]

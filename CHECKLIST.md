@@ -23,10 +23,10 @@ During work, update the status and add an evidence or finding reference to the r
 | Current phase | Phase 2 — Shared Coordinator |
 | Active slices | P2-02 COMPLETE; P2-03a–c independently verified; integrated native regression 1,050 passed; hosted matrix 48030713768 12/12 PASS; P2-03d private guard integration and P2-03e.1 registration prerequisite independently verified; 1,217 passed/74 skips/66 subtests, native/win32 mypy34 |
 | Latest verified commit | 9c6b2f7 (verified private fake-RPC shared acquisition seam) |
-| GitHub push status | P2-02 exact hosted CI 48026569066 12/12 PASS; verified P2-03b/c integrated native PASS; CI 48029266581 ended 11/12 success, macOS 3.13 cancelled before steps; exact subsequent [CI 48030713768](https://github.com/apurvgautam/pycompute-guard/actions/runs/48030713768) at 06f89e7 12/12 PASS |
+| GitHub push status | P2-02 exact hosted CI 48026569066 12/12 PASS; verified P2-03b/c integrated native PASS; CI 48029266581 ended 11/12 success, macOS 3.13 cancelled before steps; exact subsequent [CI 48030713768](https://github.com/apurvgautam/pycompute-guard/actions/runs/48030713768) at 06f89e7 12/12 PASS; 48080543436 11 success/1 macOS 3.13 cancellation before steps; 48082736822 queued at last check |
 | Baseline | c6f33c9 |
 | Latest candidate | Published GitHub v0.1.0, tag f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw 69,720 repetitions, local sustained and limited Docker PASS; final public release ID 472169044 with exact verified wheel/sdist; both pip/uv tag installs PASS; PyPI deferred |
-| Next gate | P2-03e real guard lifecycle/transport integration, then optional public configuration only after minimum safe settlement/shutdown |
+| Next gate | P2-03e.2/.3 adapter and registration driver verified; private guard lifecycle integration and real service acceptance tests underway; combined adapter/driver native 1,263 pass/75 skips/66 subtests, native/win32 mypy36 |
 
 ## Phase 0 — Research and technical design
 
@@ -253,6 +253,8 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-132 | 2026-12-08 P2-03d.1 lane history | 06f89e7 / 47c92038026c80e4d283343eda3423590cf54def | p203_lane_history_impl (Sol high) | p203_lane_history_verify (fresh Sol high) | PASS — 42 focused, 173 combined; independent 700 sequential identities, 699 stale callbacks, 200 one-shot authorizations, nine registration-status orderings, actual owner/SQLite 120 identities and 60 lost COMPLETE replies, 30 grant/cancel races; native/win32 mypy31. No integrated guard authority; e0e9cb6 |
 | L-133 | 2026-12-08 P2-03d initial guard integration | e0e9cb6 / d03b07cf568839e2f4c65a75458b1c785eb8157e | p203_shared_guard_impl (Sol high) | p203_shared_guard_verify (fresh Sol high) | FAIL F-072 retained payload on ambiguous ack; F-073 elapsed deadline overridden during unproven shutdown. Full 1,212 pass/74 skips/66 subtests, strict mypy34; two independent reproductions fail, three pass; not integrated. |
 | L-134 | 2026-12-08 P2-03d corrected private guard integration | e0e9cb6 / 3167a014c3e0d180d0fcb5369cd4034bf30dfe86 | p203_shared_guard_fix (Sol high) | p203_shared_guard_verify_v2 (fresh Sol high) | PASS F-072/F-073; 28 focused + original independent cases, 500 additional deterministic cases, full native 1,217 pass/74 skips/66 subtests; native/win32 strict mypy34. Fake RPC seam only; public transport, registration CLOSE/reopening and real backend/ledger certification pending. 9c6b2f7 |
+| L-135 | 2026-12-08 P2-03e.2 adapter | cfd4fa0 / 6ee24eee8ca09a825be4fa395b5a3f566a22f1c9 | p203_rpc_adapter_impl (Sol high) | p203_rpc_adapter_verify (fresh Sol high) | PASS — 96 native/27 Linux skips, isolated nonroot Linux TLS/DNS 64 pass each HTTPX0.28.0 and0.28.1; independent valid error propagation, malformed enrollment remains ambiguous, lane and positive join proof; native/win32 strict mypy35. 322bad2 |
+| L-136 | 2026-12-08 P2-03e.3 registration driver | cfd4fa0 / cbe038c161eb7465f7a04470103df5f0f5de43eb | p203_registration_driver_impl (Sol high) | p203_registration_driver_verify (fresh Sol high) | PASS — 56 focused, 51 independent deterministic cases plus capped retry timing; native/win32 strict mypy35; owner integration pending. 8518191 |
 
 ## Parallel work and Git history
 
@@ -337,7 +339,11 @@ The main chat records each independent slice before dispatch and updates its sta
 | P2-03d.1 lane history | p203_lane_history_impl (Sol high) | 06f89e7, work/p203-lane-history | _shared_lane.py and focused tests; bounded identity/history/proof | COMPLETE L-132 | e0e9cb6 | Included in main push |
 | P2-03d.2 admission policy | p203_admission_policy_impl (Sol high) | 06f89e7, work/p203-admission-policy | _shared_admission.py and focused tests; pure W/A and deadline decisions | COMPLETE L-130 | 61788db | Included in main push |
 | P2-03e.1 registration prerequisite | p203_registration_impl (Sol high) | 06f89e7, work/p203-registration | _shared_registration.py and focused tests; pure registration/CLOSE lifecycle, independent of lane scheduling | COMPLETE L-131 | 721d4cd | Included in main push |
-| P2-03e real shared integration | Planned Sol high + fresh Sol | After private admission proof; independent packaging writer only once API stable | Guard lifecycle/SharedConfig export/optional extras and real shared guard tests; minimum safe settlement/shutdown before any public opt-in; full fault recovery P2-04 | PENDING | — | — |
+| P2-03e real shared integration | Sol high + fresh Sol | After private admission proof; independent packaging writer only once API stable | Guard lifecycle/SharedConfig export/optional extras and real shared guard tests; minimum safe settlement/shutdown before any public opt-in; full fault recovery P2-04 | IN_PROGRESS | — | — |
+| P2-03e.2 real RPC adapter | p203_rpc_adapter_impl (Sol high) | cfd4fa0, work/p203-rpc-adapter | New _shared_rpc.py and focused tests | COMPLETE L-135 | 322bad2 | Included in main push |
+| P2-03e.3 registration driver | p203_registration_driver_impl (Sol high) | cfd4fa0, work/p203-registration-driver | New _shared_registration_driver.py and focused tests | COMPLETE L-136 | 8518191 | Included in main push |
+| P2-03e.4 private guard lifecycle | p203_real_guard_impl (Sol high) | 8518191, work/p203-real-guard | guard.py/_shared_session.py and lifecycle unit tests; private real wiring before public API | IN_PROGRESS | — | — |
+| P2-03e.5 real service acceptance | p203_real_guard_tests_impl (Sol high) | 8518191, work/p203-real-guard-tests | New test_shared_guard_service.py; separate test writer, final core interface dependency | IN_PROGRESS | — | — |
 
 ## New findings and requirements
 

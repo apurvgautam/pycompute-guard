@@ -10,8 +10,10 @@ import traceback
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+from pycompute_guard import _coordinator_files
 from pycompute_guard._coordinator_files import (
     CredentialEnrollment,
     FileIdentity,
@@ -125,6 +127,52 @@ class CredentialValidationTests(unittest.TestCase):
                     load_principal_registry(entries, _POLICY)
                 loader.assert_not_called()
 
+    def test_missing_linux_capabilities_refused_before_open(self):
+        # Simulate incomplete platform support without altering the host OS
+        # module or falling back to the host's available constants.
+        open_file = Mock()
+        capabilities = {
+            "open": open_file, "supports_dir_fd": {open_file},
+            "geteuid": lambda: _POLICY.owner_uid, "O_RDONLY": 0,
+            "O_NOFOLLOW": 0x01, "O_NONBLOCK": 0x02,
+            "O_CLOEXEC": 0x04, "O_DIRECTORY": 0x08,
+        }
+        for name in ("supports_dir_fd", "geteuid", "O_NOFOLLOW", "O_NONBLOCK",
+                     "O_CLOEXEC", "O_DIRECTORY"):
+            for missing in (True, False):
+                partial = dict(capabilities)
+                if missing:
+                    del partial[name]
+                else:
+                    partial[name] = None
+                with (
+                    self.subTest(name=name, missing=missing),
+                    patch.object(_coordinator_files, "sys", SimpleNamespace(platform="linux")),
+                    patch.object(_coordinator_files, "os", SimpleNamespace(**partial)),
+                    self.assertRaisesRegex(ConfigurationError, "requires Linux"),
+                ):
+                    load_protected_file(_FAKE_PATH, FileKind.CREDENTIAL, _POLICY)
+                open_file.assert_not_called()
+
+        # Supported directory-relative opens and nonzero flags are mandatory.
+        for overrides in ({"supports_dir_fd": set()}, {"O_DIRECTORY": 0}, {"O_NOFOLLOW": True}):
+            modified = dict(capabilities)
+            modified.update(overrides)
+            with (
+                self.subTest(overrides=overrides),
+                patch.object(_coordinator_files, "sys", SimpleNamespace(platform="linux")),
+                patch.object(_coordinator_files, "os", SimpleNamespace(**modified)),
+                self.assertRaisesRegex(ConfigurationError, "requires Linux"),
+            ):
+                load_protected_file(_FAKE_PATH, FileKind.CREDENTIAL, _POLICY)
+            open_file.assert_not_called()
+
+        with (
+            patch.object(_coordinator_files, "sys", SimpleNamespace(platform="linux")),
+            patch.object(_coordinator_files, "os", SimpleNamespace(**capabilities)),
+        ):
+            self.assertEqual(_coordinator_files._linux_flags(), (0x07, 0x0f))
+
     @unittest.skipIf(sys.platform == "linux", "non-Linux rejection only")
     def test_unsupported_platform_refuses(self):
         with self.assertRaisesRegex(ConfigurationError, "requires Linux"):
@@ -177,6 +225,11 @@ class LinuxProtectedFileTests(unittest.TestCase):
         wrong_owner = ProtectedFilePolicy(wrong_uid, (*self.policy.trusted_directory_uids, wrong_uid))
         with self.assertRaises(ConfigurationError):
             load_protected_file(str(path), FileKind.CA, wrong_owner)
+        # A policy and file with matching owner still cannot authorize a
+        # private credential for a different receiving service UID.
+        with patch.object(os, "geteuid", return_value=wrong_uid):
+            with self.assertRaises(ConfigurationError):
+                load_credential(str(path), self.policy)
         for mode in (0o770, 0o777, 0o1777):
             self.directory.chmod(mode)
             try:

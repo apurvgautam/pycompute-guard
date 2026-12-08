@@ -112,16 +112,46 @@ def _components(path: object) -> tuple[str, ...]:
     return components
 
 
-def _linux_flags() -> int:
+def _linux_support_error() -> ConfigurationError:
+    return ConfigurationError("Protected file loading requires Linux descriptor support")
+
+
+def _required_open_flag(name: str) -> int:
+    # These Linux flags are not present on all platforms and must never be
+    # replaced by zero (which would silently weaken an open).
+    flag: object = getattr(os, name, None)
+    if type(flag) is not int or flag <= 0:
+        raise _linux_support_error()
+    return flag
+
+
+def _linux_flags() -> tuple[int, int]:
+    if sys.platform != "linux":
+        raise _linux_support_error()
+    supports = getattr(os, "supports_dir_fd", None)
     if (
-        sys.platform != "linux"
-        or os.open not in os.supports_dir_fd
-        or not all(hasattr(os, name) for name in (
-            "O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_DIRECTORY", "geteuid",
-        ))
+        not isinstance(supports, set)
+        or os.open not in supports
+        or not callable(getattr(os, "geteuid", None))
     ):
-        raise ConfigurationError("Protected file loading requires Linux descriptor support")
-    return os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        raise _linux_support_error()
+    flags = (
+        os.O_RDONLY
+        | _required_open_flag("O_NOFOLLOW")
+        | _required_open_flag("O_NONBLOCK")
+        | _required_open_flag("O_CLOEXEC")
+    )
+    return flags, flags | _required_open_flag("O_DIRECTORY")
+
+
+def _effective_uid() -> int:
+    geteuid = getattr(os, "geteuid", None)
+    if not callable(geteuid):
+        raise _linux_support_error()
+    uid: object = geteuid()
+    if type(uid) is not int or not _valid_uid(uid):
+        raise _linux_support_error()
+    return uid
 
 
 def _stable_identity(info: os.stat_result) -> bool:
@@ -157,7 +187,7 @@ def _validate_file(
         # Only ordinary owner read/write and group/other read bits.
         if not mode & 0o400 or mode & ~0o644:
             raise _file_error()
-    elif policy.owner_uid != os.geteuid() or mode not in (0o400, 0o600):
+    elif policy.owner_uid != _effective_uid() or mode not in (0o400, 0o600):
         raise _file_error()
     return info
 
@@ -171,11 +201,10 @@ def _file_snapshot(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _open_parent(components: tuple[str, ...], flags: int,
+def _open_parent(components: tuple[str, ...], directory_flags: int,
                  policy: ProtectedFilePolicy) -> int:
     # Walk from an already opened trusted directory; never resolve a parent
     # component via an unchecked external absolute or relative path.
-    directory_flags = flags | os.O_DIRECTORY
     fd = os.open("/", directory_flags)
     try:
         _validate_directory(fd, policy)
@@ -230,9 +259,9 @@ def _hold_protected_file(
     components = _components(path)
     if type(kind) is not FileKind or type(policy) is not ProtectedFilePolicy:
         raise _file_error()
-    flags = _linux_flags()
+    flags, directory_flags = _linux_flags()
     try:
-        parent = _open_parent(components[:-1], flags, policy)
+        parent = _open_parent(components[:-1], directory_flags, policy)
         try:
             fd = os.open(components[-1], flags, dir_fd=parent)
             try:

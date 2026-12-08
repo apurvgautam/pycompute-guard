@@ -21,9 +21,9 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 2 — Shared Coordinator |
-| Active slices | P2-02 config/wire/file primitives independently verified; SQLite schema, TLS and HTTP framing in parallel |
-| Latest verified commit | 2ad2789 (private wire contracts) |
-| GitHub push status | v0.1.0 GitHub release unchanged; P2-02a–c verified imports/tests included in main push |
+| Active slices | P2-02a–f configuration/wire/file/SQLite/TLS/framing verified; authenticated dispatch, owner mailbox, protected store in parallel |
+| Latest verified commit | e3b2679 (fixed durable ledger schema) |
+| GitHub push status | v0.1.0 release unchanged; P2-02a–f verified slices included in main push |
 | Baseline | c6f33c9 |
 | Latest candidate | Published GitHub v0.1.0, tag f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw 69,720 repetitions, local sustained and limited Docker PASS; final public release ID 472169044 with exact verified wheel/sdist; both pip/uv tag installs PASS; PyPI deferred |
 | Next gate | P2-02 registration, authentication and retry-safe permit lifecycle; verified design is prerequisite, runtime evidence pending |
@@ -60,7 +60,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
 | P2-01 | D-04 decision recorded. Verify protocol state model, trust boundaries, identity, host budget source, and restart strategy before coding | COMPLETE | D-04 approved; three parallel design slices e14feb5, independent final PASS L-104 after F-062–064 corrections. [State](docs/design/08-coordinator-state.md), [transport](docs/design/08-coordinator-transport.md), [integration](docs/design/08-coordinator-integration.md). Implementation/deployment/performance evidence remains pending |
-| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | IN_PROGRESS | Config/wire/credential primitives independently PASS L-105–107; SQLite schema/TLS/framing underway; owner protocol and live transport integration required |
+| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | IN_PROGRESS | Primitives a–f PASS L-105–110; dispatch, mailbox and protected store underway; durable operation owner and actual transport integration remain pending |
 | P2-03 | Global and project limits, fair scheduling, and bounded queues. Verify saturation, idle capacity reuse, project fairness, and local and global limits applied together | PENDING | — |
 | P2-04 | Outage and reconciliation. Verify process and worker crashes, missing completion, delayed messages, expired permits, dropped connections, and coordinator restarts without premature slot reuse | PENDING | — |
 | P2-05 | Native, Docker Compose, and hybrid examples and coordinator CLI. Verify default exposure, permissions, budgets, and operation without external state infrastructure | PENDING | — |
@@ -225,6 +225,9 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-105 | 2026-12-08 P2-02a configuration foundation | f5c1cf0 / 43c8c2577ecca197a12f54d1b33add77898fdb04 | p202_config_impl (Sol high) | p202_config_verify (fresh Sol high) | PASS — 163 focused, strict mypy; pure no I/O validation, exact config/defaults and canonical digest, sanitized paths and no public export; c9aa616 |
 | L-106 | 2026-12-08 P2-02c protected files/registry | f5c1cf0 / afc46edcad91d200eea7ea2d8c486581ef6fbcbe | p202_files_impl (Sol high) | p202_files_verify (fresh Sol high) | PASS — mypy, macOS 6 pass/8 Linux-only skip, Linux Docker CPython 3.12.15 isolated root and non-root each 13 pass/1 non-Linux skip; max 257 credentials constant-time scan and FD cleanup verified; TLS-held fd and deployment pending; 804b828 |
 | L-107 | 2026-12-08 P2-02b bounded wire schemas | c9aa616 / 9a5ef49900078d1d9084df7e7ba184cdbcc5cdc5 | p202_wire_impl (Sol high) | p202_wire_verify (fresh Sol high) | PASS — 92 focused, strict mypy, 11 routes/error mappings, bounded immutable schema and maximal pages/recovery roundtrip; committed history and owner counts pending; 2ad2789 |
+| L-108 | 2026-12-08 P2-02f HTTP framing | 2ad2789 / 5e95be0615c0116732cecd032b4e15e2ef6a4e60 | p202_http_framing_impl (Sol high) | p202_http_framing_verify (fresh Sol high) | PASS — 52 focused, strict mypy, 330 independent boundary/fragmentation combinations, no base h11 import; socket/admission integration pending; 0f76eac |
+| L-109 | 2026-12-08 P2-02e TLS contexts | 804b828 / eb2eb99db4136eaa66d345c4b7314c934105dacb | p202_tls_impl (Sol high) | p202_tls_verify (fresh Sol high) | PASS — strict mypy, macOS 170 pass/16 Linux skips, isolated nonroot Linux CPython 3.12.15/OpenSSL3.5.7 21 pass/2 skips, independent MemoryBIO SAN/CA/ambient/TLS/ALPN, held-fd and cleanup, actual deployments pending; e7b7c5c; integrated 810 pass,16 skips,51 subtests and mypy20 before ledger integration |
+| L-110 | 2026-12-08 P2-02d SQLite schema and validation | c9aa616 / a966ab4d10ed0d5db3b7ef23cef66d04c68f573d | p202_schema_impl (Sol high) | p202_schema_verify (fresh Sol high) | PASS — 245 focused schema/config, strict mypy, exact DDL, effective durability, fail-closed row/recovery validation and post-commit error; synthetic maximum layout, actual ownership/runtime/churn pending; e3b2679 |
 
 ## Parallel work and Git history
 
@@ -290,9 +293,12 @@ The main chat records each independent slice before dispatch and updates its sta
 | P2-02a configuration | p202_config_impl (Sol high) | f5c1cf0, work/p202-foundation | src/pycompute_guard/_coordinator_config.py; tests/unit/test_coordinator_config.py | COMPLETE L-105 | c9aa616 | Included in main push |
 | P2-02b wire schema | p202_wire_impl (Sol high) | f5c1cf0, work/p202-foundation | src/pycompute_guard/_coordinator_protocol.py; tests/unit/test_coordinator_protocol.py | COMPLETE L-107 | 2ad2789 | Included in main push |
 | P2-02c protected files/auth | p202_files_impl (Sol high) | f5c1cf0, work/p202-foundation | src/pycompute_guard/_coordinator_files.py; tests/unit/test_coordinator_files.py | COMPLETE L-106 | 804b828 | Included in main push |
-| P2-02d SQLite schema | p202_schema_impl (Sol high) | c9aa616, work/p202-ledger-schema | _coordinator_schema.py and tests/unit/test_coordinator_schema.py; caller-owned connection only | IN_PROGRESS | — | — |
-| P2-02e TLS | p202_tls_impl (Sol high) | 804b828, work/p202-tls | _coordinator_tls.py, test_coordinator_tls.py and held-fd file helper | IN_PROGRESS | — | — |
-| P2-02f HTTP framing | p202_http_framing_impl (Sol high) | 2ad2789, work/p202-http-framing | _coordinator_http.py and tests/unit/test_coordinator_http.py; no server | IN_PROGRESS | — | — |
+| P2-02d SQLite schema | p202_schema_impl (Sol high) | c9aa616, work/p202-ledger-schema | _coordinator_schema.py and tests/unit/test_coordinator_schema.py; caller-owned connection only | COMPLETE L-110 | e3b2679 | Included in main push |
+| P2-02e TLS | p202_tls_impl (Sol high) | 804b828, work/p202-tls | _coordinator_tls.py, test_coordinator_tls.py and held-fd file helper | COMPLETE L-109 | e7b7c5c | Included in main push |
+| P2-02f HTTP framing | p202_http_framing_impl (Sol high) | 2ad2789, work/p202-http-framing | _coordinator_http.py and tests/unit/test_coordinator_http.py; no server | COMPLETE L-108 | 0f76eac | Included in main push |
+| P2-02g authenticated dispatch | p202_dispatch_auth_impl (Sol high) | 0f76eac, work/p202-dispatch-auth | _coordinator_dispatch.py and tests/unit/test_coordinator_dispatch.py | IN_PROGRESS | — | — |
+| P2-02h bounded mailbox | p202_mailbox_impl (Sol high) | e7b7c5c, work/p202-mailbox | _coordinator_mailbox.py and tests/unit/test_coordinator_mailbox.py | IN_PROGRESS | — | — |
+| P2-02i protected store | p202_store_impl (Sol high) | e3b2679, work/p202-ledger-store | _coordinator_store.py and tests/unit/test_coordinator_store.py | IN_PROGRESS | — | — |
 
 ## New findings and requirements
 

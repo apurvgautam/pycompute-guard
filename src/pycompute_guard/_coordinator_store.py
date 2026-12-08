@@ -161,7 +161,8 @@ def _check_path(config: CoordinatorConfig, directory: int,
     # Check both the originally pinned directory and the current configured
     # absolute path via a fresh trusted walk; never follow a substituted link.
     actual = _check_directory(directory, policy)
-    fd = _open_parent(_components(config.state_dir), _linux_flags(), policy)
+    _, directory_flags = _linux_flags()
+    fd = _open_parent(_components(config.state_dir), directory_flags, policy)
     try:
         _require(_identity(_check_directory(fd, policy)) == _identity(actual))
     finally:
@@ -181,7 +182,8 @@ def _open_file(resources: _Resources, directory: int, name: str, *,
                creating: bool, policy: ProtectedFilePolicy, cap: int) -> int:
     # Never open special nodes, even to inspect them. The post-open descriptor
     # check verifies the actual file and its still-current directory entry.
-    flags = os.O_RDWR | _linux_flags()
+    file_flags, _ = _linux_flags()
+    flags = os.O_RDWR | file_flags
     if creating:
         flags |= os.O_CREAT | os.O_EXCL
     else:
@@ -305,7 +307,8 @@ def _held_store(config: CoordinatorConfig, policy: ProtectedFilePolicy,
     original_error: BaseException | None = None
     try:
         try:
-            directory = _open_parent(_components(config.state_dir), _linux_flags(), policy)
+            _, directory_flags = _linux_flags()
+            directory = _open_parent(_components(config.state_dir), directory_flags, policy)
             resources.directory = directory
             _check_path(config, directory, policy)
             if initializing:

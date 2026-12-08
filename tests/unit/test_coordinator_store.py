@@ -20,7 +20,7 @@ from pycompute_guard._coordinator_schema import LedgerError
 from pycompute_guard._coordinator_store import bootstrap_store, open_store
 
 
-def _config(directory: Path) -> CoordinatorConfig:
+def _config(directory: str | Path) -> CoordinatorConfig:
     return CoordinatorConfig(
         schema_version=1, domain_id="ab" * 16, state_dir=str(directory),
         global_limit=2, global_queue_limit=2,
@@ -37,12 +37,20 @@ def _config(directory: Path) -> CoordinatorConfig:
 @unittest.skipIf(sys.platform == "linux", "non-Linux refusal only")
 class UnsupportedStoreTests(unittest.TestCase):
     def test_refuse_non_linux_before_touching_filesystem(self):
-        config = _config(Path("/synthetic/unused"))
+        # Configuration uses POSIX paths even on unsupported hosts. A host
+        # Path would turn this synthetic path into backslashes on Windows
+        # and test configuration rejection instead of the Linux store gate.
+        config = _config("/synthetic/unused")
         policy = ProtectedFilePolicy(1001, (0, 1001))
-        with self.assertRaisesRegex(LedgerError, "requires Linux"):
-            bootstrap_store(config, policy)
-        with self.assertRaisesRegex(LedgerError, "requires Linux"), open_store(config, policy):
-            self.fail("Unexpected open")
+        with patch("pycompute_guard._coordinator_store.os.open") as open_fd, patch(
+            "pycompute_guard._coordinator_store.sqlite3.connect"
+        ) as connect:
+            with self.assertRaisesRegex(LedgerError, "requires Linux"):
+                bootstrap_store(config, policy)
+            with self.assertRaisesRegex(LedgerError, "requires Linux"), open_store(config, policy):
+                self.fail("Unexpected open")
+            open_fd.assert_not_called()
+            connect.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform == "linux", "requires actual Linux storage behavior")

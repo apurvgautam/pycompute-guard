@@ -24,13 +24,31 @@ from .errors import (
 from .resources import ResourceReport
 
 if TYPE_CHECKING:
+    from ._coordinator_config import SharedConfig
     from ._coordinator_protocol import Result
     from ._shared_registration import RegistrationLifecycle
-    from ._shared_session import _FakeRpc, _SharedSession
+    from ._shared_registration_driver import _RegistrationDriver
+    from ._shared_session import _FakeRpc, _GuardRpc, _SharedSession
 
 P = ParamSpec("P")
 R = TypeVar("R")
 GuardState = Literal["new", "starting", "ready", "closing", "closed", "failed"]
+
+
+def _provision_shared_rpc(config: SharedConfig) -> _GuardRpc:
+    """Open explicit provisioning only for the private Linux shared path."""
+    if sys.platform != "linux":
+        raise ConfigurationError("Shared coordinator mode requires Linux")
+    from ._coordinator_client import CoordinatorClient
+    from ._coordinator_files import ProtectedFilePolicy, _effective_uid
+    from ._shared_rpc import _SharedRpc
+
+    uid = _effective_uid()
+    # Trust is declared, not inferred from owners of the supplied paths.
+    # Both files must be owned by the receiving service; root and that
+    # service UID are the only acceptable parent directory owners.
+    policy = ProtectedFilePolicy(uid, tuple(sorted({0, uid})))
+    return _SharedRpc(CoordinatorClient.from_shared_config(config, policy))
 
 
 class ComputeGuard:
@@ -59,7 +77,27 @@ class ComputeGuard:
         self._queue_capacity = 0
         self._trace: _GuardTrace | None = None
         self._shared: _SharedSession | None = None
+        self._shared_config: SharedConfig | None = None
+        self._shared_rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None
+        self._registration_driver: _RegistrationDriver | None = None
         self._ever_admitted = False
+
+    def _configure_shared(self, config: SharedConfig, *,
+                          rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None) -> None:
+        """Private one-shot pre-start wiring; deliberately not a public opt-in.
+
+        The factory injection is a private test seam. It supplies one adapter
+        shared by registration and all lane attempts; it does not own admission.
+        """
+        from ._coordinator_config import SharedConfig
+
+        self._owner()
+        if self._state != "new" or self._shared_config is not None:
+            raise LifecycleError("Shared configuration requires a new guard")
+        if type(config) is not SharedConfig:
+            raise ConfigurationError("Expected SharedConfig")
+        self._shared_config = config
+        self._shared_rpc_factory = rpc_factory
 
     def _attach_shared_for_test(self, registration: RegistrationLifecycle,
                                 receipt: Result, rpc: _FakeRpc) -> None:
@@ -67,7 +105,8 @@ class ComputeGuard:
         from ._shared_session import _SharedSession
 
         self._owner()
-        if self._state != "ready" or self._shared is not None or self._ever_admitted:
+        if (self._state != "ready" or self._shared is not None or self._ever_admitted
+                or self._shared_config is not None):
             raise LifecycleError("Shared test attachment requires a fresh ready guard")
         self._shared = _SharedSession(self, registration, receipt, rpc)
 
@@ -223,12 +262,45 @@ class ComputeGuard:
     async def _start(self) -> None:
         assert self._loop is not None and self._lane is not None
         try:
+            rpc: _GuardRpc | None = None
+            if self._shared_config is not None:
+                if self._state != "starting":
+                    return
+                from secrets import token_hex
+
+                from ._shared_registration import RegistrationLifecycle
+                from ._shared_registration_driver import _RegistrationDriver
+
+                config = self._shared_config
+                factory = (self._shared_rpc_factory if self._shared_rpc_factory is not None
+                           else _provision_shared_rpc)
+                rpc = factory(config)
+                registration = RegistrationLifecycle(
+                    domain_id=config.domain_id, project_id=config.project_id,
+                    slot_id=config.slot_id, boot_nonce=token_hex(16),
+                )
+                self._registration_driver = _RegistrationDriver(registration, rpc)
             self._resources = await self._loop.run_in_executor(
                 self._lane, self._executor.start, self._config)
             self._workers.update(getattr(self._executor, "initial_pids", ()))
             assert self._resources.budget is not None
             self._slots = self._resources.budget.max_workers
             self._queue_capacity = self._resources.budget.max_queue
+            if self._registration_driver is not None and self._state == "starting":
+                from ._shared_session import _SharedSession
+
+                assert rpc is not None
+                driver = self._registration_driver
+                receipt = await driver.start()
+                if self._state == "starting":
+                    # The driver has already matched an authenticated fresh
+                    # enrollment and positively joined the lifecycle attempt.
+                    # REGISTER atomically resets all lanes in this generation.
+                    # Never attach or pin on a merely received/late reply.
+                    identity = driver.registration.identity
+                    assert identity is not None
+                    rpc.set_lanes(identity.lanes)
+                    self._shared = _SharedSession(self, driver.registration, receipt, rpc)
         except BaseException as exc:
             if isinstance(exc, ConfigurationError):
                 self._resources = exc.report
@@ -728,6 +800,10 @@ class ComputeGuard:
         self._ensure_teardown()
 
     def _ensure_teardown(self) -> None:
+        # Stop registration readiness before awaiting startup. In particular,
+        # startup may be waiting for a driver that will not return ACTIVE.
+        if self._registration_driver is not None:
+            self._registration_driver.begin_close()
         if self._teardown is None:
             assert self._loop is not None
             self._teardown = self._loop.create_task(self._retire())
@@ -760,11 +836,9 @@ class ComputeGuard:
             except Exception:
                 pass
         shutdown_failed = False
-        try:
-            proven = await self._loop.run_in_executor(self._lane, self._executor.shutdown)
-            if not proven:
-                raise ShutdownError("Compute worker retirement could not be confirmed")
-        except BaseException:
+        loop = self._loop
+
+        def mark_shutdown_unproven() -> None:
             newly_failed = self._state != "failed"
             self._state = "failed"
             if newly_failed:
@@ -772,19 +846,35 @@ class ComputeGuard:
                 self._mark_uncertain()
             self._event("shutdown_unproven")
             for record in self._active:
-                error = record.expiry(self._loop.time()) if self._shared is not None else None
+                error = record.expiry(loop.time()) if self._shared is not None else None
                 self._deliver(record, error=error or self._unavailable())
-            if self._shared is None:
+
+        try:
+            proven = await self._loop.run_in_executor(self._lane, self._executor.shutdown)
+            if not proven:
+                raise ShutdownError("Compute worker retirement could not be confirmed")
+        except BaseException:
+            mark_shutdown_unproven()
+            if self._shared is None and self._registration_driver is None:
                 raise ShutdownError("Compute worker retirement could not be confirmed") from None
             shutdown_failed = True
         finally:
-            await asyncio.to_thread(self._lane.shutdown, wait=True)
+            try:
+                await asyncio.to_thread(self._lane.shutdown, wait=True)
+            except BaseException:
+                if self._registration_driver is None:
+                    raise
+                if not shutdown_failed:
+                    mark_shutdown_unproven()
+                shutdown_failed = True
         if shutdown_failed:
             # Continue evidence-backed reconciliation independently of the
             # failed backend. Uncertain submissions stay charged, with no
             # fabricated completion or registration close.
-            assert self._shared is not None
-            await self._shared.drain()
+            if self._shared is not None:
+                await self._shared.drain()
+            if self._registration_driver is not None:
+                await self._registration_driver.close(submissions_stopped=False, lanes_settled=False)
             raise ShutdownError("Compute worker retirement could not be confirmed") from None
         self._event("shutdown_proven")
         for record in tuple(self._active):
@@ -800,8 +890,24 @@ class ComputeGuard:
         self._cancel_timer()
         if self._shared is not None:
             await self._shared.drain()
-            # A drained pool and claimed lanes do not prove registration CLOSE.
-            # The private attachment deliberately cannot report successful close.
+        if self._registration_driver is not None:
+            from ._shared_registration import RegistrationClosure
+
+            # No attached session means no lane could have issued a request.
+            # Otherwise every issued sequence must be terminal and its attempt
+            # positively joined. The executor/control thread have joined, and
+            # admissions are permanently stopped before any CLOSE is sent.
+            closure = await self._registration_driver.close(
+                submissions_stopped=True,
+                lanes_settled=self._shared is None or self._shared.settled,
+            )
+            registration_closed = closure in (RegistrationClosure.CLOSED,
+                                               RegistrationClosure.NEVER_ENROLLED)
+        else:
+            # The fake-only attachment has no owned registration driver and
+            # therefore cannot prove registration closure.
+            registration_closed = self._shared is None
+        if not registration_closed:
             self._state = "failed"
             self._event("state")
             raise ShutdownError("Shared registration closure could not be confirmed")

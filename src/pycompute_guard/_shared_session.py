@@ -1,9 +1,9 @@
-"""Private shared owner seam (fake RPC only until registration integration).
+"""Private shared owner lane session.
 
 Transport supplies bounded events, never mutates a guard or a lane history.
 One attempt, one retry/deadline timer and one claim per lane. All methods
 except the injected attempt coroutine run synchronously on the guard loop.
-This slice deliberately has no reopening or registration CLOSE path.
+No reopening or independent registration lifecycle is owned by this session.
 """
 from __future__ import annotations
 
@@ -35,6 +35,13 @@ class _FakeRpc(Protocol):
         coroutine is not evidence of physical join. No work may remain after
         a positive return. Transport itself must enforce its resource bounds.
         """
+        ...
+
+
+class _GuardRpc(_FakeRpc, Protocol):
+    """Registration and every lane use this same pinned owner adapter."""
+
+    def set_lanes(self, lanes: int) -> None:
         ...
 
 
@@ -73,6 +80,16 @@ class _SharedSession:
     @property
     def capacity(self) -> int:
         return len(self.lanes)
+
+    @property
+    def settled(self) -> bool:
+        """Irreversible admission stop plus terminal, physically joined lanes."""
+        return not self.gate and not self.claims and all(
+            lane.record is None and lane.attempt is None and lane.task is None
+            and lane.timer is None and not lane.poisoned and not lane.history.failed
+            and lane.history.sequence is None
+            for lane in self.lanes
+        )
 
     @property
     def free(self) -> bool:
@@ -248,7 +265,7 @@ class _SharedSession:
         Reconcile evidence-backed claims and wait for every owned attempt
         coroutine to finish. Unconfirmed physical cleanup poisons its claim;
         unproven backend retirement retains its charged grant. Neither can
-        authorize successful shutdown. Registration close is deferred.
+        authorize successful shutdown. The guard checks settled before CLOSE.
         """
         self.drive()
         while any(lane.task is not None or (

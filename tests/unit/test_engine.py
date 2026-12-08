@@ -572,6 +572,7 @@ async def test_failed_startup_without_cancellation_joins_before_return():
 async def test_concurrent_launcher_and_worker_mismatches_merge_owner_evidence(worker_first):
     from pycompute_guard import ResourceWarning
     from pycompute_guard._executor import LauncherMismatch
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
 
     class RacingMismatch(Fake):
         def __init__(self):
@@ -636,6 +637,10 @@ async def test_concurrent_launcher_and_worker_mismatches_merge_owner_evidence(wo
         assert updated_observation in report.observations
         assert guard.state == "failed"
         assert len(guard._active) == 2
+        worker, launcher = guard._active
+        assert worker.retirement is None and worker.phase is _ClaimPhase.UNCERTAIN
+        assert launcher.retirement is _RetirementProof.NOT_SUBMITTED
+        assert launcher.phase is _ClaimPhase.RETIRED
         for task in (first, second):
             with pytest.raises(UnavailableError):
                 await task
@@ -649,6 +654,8 @@ async def test_concurrent_launcher_and_worker_mismatches_merge_owner_evidence(wo
         await asyncio.gather(first, second, return_exceptions=True)
     assert guard.resources == report
     assert not guard._active
+    assert worker.retirement is _RetirementProof.GENERATION_TERMINATED
+    assert launcher.retirement is _RetirementProof.NOT_SUBMITTED
 
 
 @pytest.mark.asyncio
@@ -1025,3 +1032,220 @@ async def test_unsolicited_backend_cancellation_retains_payload_until_confirmed_
     assert backend.snapshot() == ((), 0, slots, 0)
     assert guard.state == "closed"
     assert not guard._active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["positive", "zero", "none"])
+@pytest.mark.parametrize("application", ["early", "exact", "late"])
+async def test_private_claim_authorization_is_one_shot_with_owner_deadline(policy, application):
+    from pycompute_guard._scheduler import Record, _ClaimPhase, _RetirementProof
+
+    guard = ComputeGuard()
+    fake = Fake(1, 0)
+    guard._executor = fake
+    async with guard:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        queue_deadline = {"positive": now + 20, "zero": now, "none": None}[policy]
+        record = Record(identity, (1,), {}, loop.create_future(), queue_deadline, now + 100,
+                        queue_nowait=policy == "zero")
+        guard._reserve(record)
+        guard._advance()
+        assert record.phase is _ClaimPhase.PRECLAIM
+        assert len(guard._active) == 1
+        assert not guard._pending and not guard._busy and not fake.submissions
+        assert guard._timer.when() == (queue_deadline if policy == "positive" else now + 100)
+        with pytest.raises(OverloadedError):
+            await guard.run(identity, 2)
+        # Application time, not a transport receipt or the reservation time.
+        apply_at = now + {"early": 10, "exact": 20, "late": 30}[application]
+        permitted = policy != "positive" or application == "early"
+        assert guard._authorize_dispatch(record, time=apply_at, immediate=True) is permitted
+        assert not guard._authorize_dispatch(record, time=apply_at, immediate=True)
+        if permitted:
+            assert record.phase is _ClaimPhase.AUTHORIZED and not record.queue_armed
+            assert record.armed_queue_deadline is None
+            assert record.response_deadline == now + 100
+            guard._advance()
+            await until(lambda: len(fake.submissions) == 1 and not guard._busy)
+            assert record.phase is _ClaimPhase.SUBMITTED
+            fake.finish(0)
+            assert await record.result == (1, None)
+            assert record.retirement is _RetirementProof.RETIRED
+        else:
+            value, error = await record.result
+            assert value is None and isinstance(error, QueueTimeoutError)
+            assert record.retirement is _RetirementProof.NOT_SUBMITTED
+            assert not fake.submissions
+        assert record.phase is _ClaimPhase.RELEASED
+        assert not guard._active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disarm", ["expiry", "abandon", "close"])
+async def test_preclaim_disarm_has_no_submit_evidence_and_cannot_reauthorize(disarm):
+    from pycompute_guard._scheduler import Record, _ClaimPhase, _RetirementProof
+
+    guard = ComputeGuard()
+    fake = Fake(1, 0)
+    guard._executor = fake
+    async with guard:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        record = Record(identity, (1,), {}, loop.create_future(), now + 20, now + 20)
+        guard._reserve(record)
+        guard._advance()
+        if disarm == "expiry":
+            # Exact tied deadlines while a claim is occupied and not authorized.
+            record.queue_deadline = record.response_deadline = loop.time()
+            guard._advance()
+            assert isinstance(record.result.result()[1], QueueTimeoutError)
+        elif disarm == "abandon":
+            guard._abandon(record)
+            guard._abandon(record)
+        else:
+            await guard.close()
+            assert isinstance(record.result.result()[1], UnavailableError)
+        assert record.retirement is _RetirementProof.NOT_SUBMITTED
+        assert record.phase is _ClaimPhase.RELEASED
+        assert not guard._authorize_dispatch(record, time=now, immediate=True)
+        guard._advance()
+        assert not guard._active and not guard._pending and not fake.submissions
+
+
+@pytest.mark.asyncio
+async def test_authorized_queue_deadline_does_not_resume_while_control_lane_is_blocked(monkeypatch):
+    from pycompute_guard._scheduler import Record, _ClaimPhase, _RetirementProof
+
+    class Blocked(Fake):
+        def __init__(self):
+            super().__init__(2, 0)
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def submit(self, fn, args, kwargs):
+            if not self.submissions:
+                self.entered.set()
+                assert self.release.wait(5)
+            return super().submit(fn, args, kwargs)
+
+    guard = ComputeGuard()
+    fake = Blocked()
+    guard._executor = fake
+    async with guard:
+        first = asyncio.create_task(guard.run(identity, 1))
+        try:
+            await until(fake.entered.is_set)
+            loop = asyncio.get_running_loop()
+            original_time = loop.time
+            now = original_time()
+            offset = 0
+            monkeypatch.setattr(loop, "time", lambda: original_time() + offset)
+            second = Record(identity, (2,), {}, loop.create_future(), now + 20, now + 100)
+            guard._reserve(second)
+            offset = 10
+            assert guard._authorize_dispatch(second, time=loop.time(), immediate=True)
+            # Advance beyond the unchanged queue deadline while no command can
+            # be taken for this claim. Only the response deadline remains.
+            offset = 30
+            assert loop.time() > second.queue_deadline
+            guard._advance()
+            assert not second.result.done() and second.phase is _ClaimPhase.AUTHORIZED
+            assert guard._timer.when() == second.response_deadline
+            assert len(guard._active) == 2 and list(guard._pending) == [second]
+            fake.release.set()
+            await until(lambda: len(fake.submissions) == 2 and not guard._busy)
+            fake.finish(0)
+            fake.finish(1)
+            assert await first == 1
+            assert await second.result == (2, None)
+            assert second.retirement is _RetirementProof.RETIRED
+        finally:
+            fake.release.set()
+
+
+@pytest.mark.asyncio
+async def test_retirement_evidence_is_fixed_before_claim_release(monkeypatch):
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
+
+    guard = ComputeGuard()
+    fake = Fake(1, 0)
+    guard._executor = fake
+    release_active = guard._release_active
+    held = []
+
+    def observe_before_release(record, reason):
+        # Test-only observation barrier standing in for a later claim
+        # release. No production configuration can select this behavior.
+        assert record.retirement is _RetirementProof.RETIRED
+        assert record.phase is _ClaimPhase.RETIRED
+        assert record in guard._active
+        held.append((record, reason))
+
+    async with guard:
+        with monkeypatch.context() as patch:
+            patch.setattr(guard, "_release_active", observe_before_release)
+            task = asyncio.create_task(guard.run(identity, 1))
+            await until(lambda: len(fake.submissions) == 1 and not guard._busy)
+            record = next(iter(guard._active))
+            fake.finish(0)
+            assert await task == 1
+            assert held == [(record, "backend_completion")]
+            # Caller result and proof exist, but occupancy is not freed.
+            with pytest.raises(OverloadedError):
+                await guard.run(identity, 2)
+            assert not guard._record_retirement(record, _RetirementProof.GENERATION_TERMINATED)
+            guard._outcome(record, Outcome("success", pickle.dumps(3)), 3, None)
+            assert held == [(record, "backend_completion")]
+            assert record.result.result() == (1, None)
+            assert record.retirement is _RetirementProof.RETIRED
+        release_active(record, "backend_completion")
+        assert record.phase is _ClaimPhase.RELEASED
+        assert not guard._active
+        release_active(record, "backend_completion")
+        assert not guard._active
+
+
+@pytest.mark.asyncio
+async def test_stale_ack_cannot_clear_new_dispatch_identity():
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
+
+    class Blocked(Fake):
+        def __init__(self):
+            super().__init__(2, 1)
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def submit(self, fn, args, kwargs):
+            if self.submissions:
+                self.entered.set()
+                assert self.release.wait(5)
+            return super().submit(fn, args, kwargs)
+
+    guard = ComputeGuard()
+    fake = Blocked()
+    guard._executor = fake
+    async with guard:
+        first = asyncio.create_task(guard.run(identity, 1))
+        await until(lambda: len(fake.submissions) == 1 and not guard._busy)
+        old = next(iter(guard._active))
+        second = asyncio.create_task(guard.run(identity, 2))
+        try:
+            await until(fake.entered.is_set)
+            current = guard._dispatching
+            assert current is not old and current.phase is _ClaimPhase.DISPATCHING
+            guard._ack(old, None, "accepted")
+            assert guard._dispatching is current and guard._busy
+            assert old.phase is _ClaimPhase.SUBMITTED
+            fake.finish(0)
+            assert await first == 1
+            assert old.retirement is _RetirementProof.RETIRED
+            guard._ack(old, None, "withdrawn")
+            assert guard._dispatching is current and guard._busy
+            fake.release.set()
+            await until(lambda: len(fake.submissions) == 2 and not guard._busy)
+            fake.finish(1)
+            assert await second == 2
+            assert current.retirement is _RetirementProof.RETIRED
+        finally:
+            fake.release.set()

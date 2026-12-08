@@ -14,7 +14,7 @@ from types import TracebackType
 from typing import Any, Callable, Literal, ParamSpec, TypeVar, cast
 
 from ._executor import Executor, LauncherMismatch, Outcome
-from ._scheduler import Record
+from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._trace import _GuardTrace, _TraceKey
 from .config import GuardConfig, RunOptions, deadline
 from .errors import (
@@ -39,7 +39,7 @@ class ComputeGuard:
         self._pid: int | None = None
         self._executor = Executor()
         self._lane: ThreadPoolExecutor | None = None
-        self._busy = False
+        self._dispatching: Record | None = None
         self._handoff_lock = Lock()
         self._command: Record | None = None
         self._waiting: OrderedDict[Record, None] = OrderedDict()
@@ -101,10 +101,37 @@ class ComputeGuard:
             del self._waiting[record]
             self._event("queue_removed", record, reason)
 
+    @property
+    def _busy(self) -> bool:
+        return self._dispatching is not None
+
+    def _record_retirement(self, record: Record, proof: _RetirementProof) -> bool:
+        """Fix local evidence once, independently of releasing the claim."""
+        if record not in self._active or record.retirement is not None:
+            return False
+        if proof is _RetirementProof.RETIRED:
+            assert record.phase is _ClaimPhase.SUBMITTED
+        elif proof is _RetirementProof.NOT_SUBMITTED:
+            # UNCERTAIN can receive a definitive rejection from its already
+            # taken command: only that ack (not uncertainty) proves no-submit.
+            assert record.phase in (_ClaimPhase.PRECLAIM, _ClaimPhase.AUTHORIZED,
+                                    _ClaimPhase.DISPATCHING, _ClaimPhase.UNCERTAIN)
+        record.retirement = proof
+        record.queue_armed = False
+        record.phase = _ClaimPhase.RETIRED
+        return True
+
     def _release_active(self, record: Record, reason: str) -> None:
         if record in self._active:
+            assert record.phase is _ClaimPhase.RETIRED and record.retirement is not None
             del self._active[record]
+            record.phase = _ClaimPhase.RELEASED
             self._event("retire", record, reason)
+
+    def _retired(self, record: Record, proof: _RetirementProof, reason: str) -> None:
+        if self._record_retirement(record, proof):
+            # Standalone has no external settlement acknowledgment to await.
+            self._release_active(record, reason)
 
     def _owner(self) -> None:
         if self._loop is not None:
@@ -212,8 +239,10 @@ class ComputeGuard:
             raise InvalidCallableError("Expected an importable synchronous module-level function")
         loop = asyncio.get_running_loop()
         now = loop.time()
-        q = deadline(now, self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout)
-        r = deadline(now, self._config.response_timeout if options.response_timeout == "default" else options.response_timeout)
+        queue_timeout = self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout
+        response_timeout = self._config.response_timeout if options.response_timeout == "default" else options.response_timeout
+        deadline(now, queue_timeout)
+        deadline(now, response_timeout)
         key = self._trace._new_attempt() if self._trace is not None and self._loop is not None else None
         if self._state != "ready":
             if key is not None:
@@ -228,16 +257,17 @@ class ComputeGuard:
             self._event("reject", reason="overloaded", key=key)
             raise OverloadedError("Compute capacity unavailable")
         now = loop.time()
-        q = deadline(now, self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout)
-        r = deadline(now, self._config.response_timeout if options.response_timeout == "default" else options.response_timeout)
-        record = Record(fn, args, kwargs, loop.create_future(), q, r, key)
-        expired = record.expiry(now, queued=not immediate)
+        q = deadline(now, queue_timeout)
+        r = deadline(now, response_timeout)
+        record = Record(fn, args, kwargs, loop.create_future(), q, r, key,
+                        queue_nowait=queue_timeout == 0)
+        expired = record.expiry(now, immediate=immediate)
         if expired is not None:
             if self._trace is not None:
                 self._event("reject", record, self._error_reason(expired), time=now)
             raise expired
         if immediate:
-            self._reserve(record, immediate=True, time=now)
+            self._claim(record, immediate=True, time=now)
         else:
             self._waiting[record] = None
             self._event("admit_queued", record, time=now)
@@ -251,10 +281,39 @@ class ComputeGuard:
             raise error
         return cast(R, value)
 
-    def _reserve(self, record: Record, *, time: float, immediate: bool = False) -> None:
+    def _reserve(self, record: Record) -> None:
+        """Occupy a local claim, without authorizing a control command."""
+        assert record.phase is _ClaimPhase.UNCLAIMED and not record.result.done()
+        assert len(self._active) < self._slots and self._state == "ready"
         self._active[record] = None
+        record.phase = _ClaimPhase.PRECLAIM
+
+    def _authorize_dispatch(self, record: Record, *, time: float, immediate: bool = False) -> bool:
+        """Apply dispatch authorization once using a current owner clock snapshot.
+
+        The snapshot is from this synchronous owner transaction, never the
+        time of an off-owner response or other notification.
+        """
+        if (self._state != "ready" or record not in self._active
+                or record.phase is not _ClaimPhase.PRECLAIM
+                or record.result.done()):
+            return False
+        error = record.expiry(time)
+        if error is not None:
+            self._deliver(record, error=error)
+            self._withdraw(record)
+            return False
+        record.queue_armed = False
+        record.phase = _ClaimPhase.AUTHORIZED
         self._pending[record] = None
+        # In standalone the claim and authorization are one owner transaction.
+        # Keep the original trace boundary and pending occupancy at that point.
         self._event("admit_reserved" if immediate else "reserve", record, time=time)
+        return True
+
+    def _claim(self, record: Record, *, time: float, immediate: bool = False) -> None:
+        self._reserve(record)
+        self._authorize_dispatch(record, time=time, immediate=immediate)
 
     def _abandon(self, record: Record, error: Exception | None = None) -> None:
         self._event("abandon", record, "already_delivered" if record.result.done() else "cancelled")
@@ -264,16 +323,21 @@ class ComputeGuard:
         self._advance()
 
     def _withdraw(self, record: Record) -> None:
-        if record in self._pending:
+        if record not in self._active or record.retirement is not None:
+            return
+        if record.phase is _ClaimPhase.PRECLAIM:
+            # Not command eligible; no control lane could have taken this claim.
+            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal")
+        elif record in self._pending:
             del self._pending[record]
-            self._release_active(record, "pending_withdrawal")
+            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal")
         else:
             with self._handoff_lock:
                 withdrawn = self._command is record
                 if withdrawn:
                     self._command = None
             if withdrawn:
-                self._release_active(record, "command_withdrawal")
+                self._retired(record, _RetirementProof.NOT_SUBMITTED, "command_withdrawal")
 
     def _advance(self) -> None:
         if self._state not in ("ready", "closing"):
@@ -281,43 +345,47 @@ class ComputeGuard:
         assert self._loop is not None
         now = self._loop.time()
         for record in tuple(self._waiting):
-            error = record.expiry(now, queued=True)
+            error = record.expiry(now)
             if error is not None:
                 self._remove_waiting(record, "expiry")
                 self._deliver(record, error=error)
         for record in tuple(self._active):
             if not record.result.done():
-                error = record.expiry(now, queued=False)
+                error = record.expiry(now)
                 if error is not None:
                     self._deliver(record, error=error)
                     self._withdraw(record)
         while self._state == "ready" and self._waiting and len(self._active) < self._slots:
             record, _ = self._waiting.popitem(last=False)
             reserve_at = self._loop.time()
-            error = record.expiry(reserve_at, queued=True)
+            error = record.expiry(reserve_at)
             if error is not None:
                 self._event("queue_removed", record, "expiry")
                 self._deliver(record, error=error)
             else:
-                self._reserve(record, time=reserve_at)
+                self._claim(record, time=reserve_at)
         if self._state == "ready" and self._pending and not self._busy:
             record, _ = self._pending.popitem(last=False)
             with self._handoff_lock:
                 self._command = record
-            self._busy = True
+            record.phase = _ClaimPhase.DISPATCHING
+            self._dispatching = record
             self._event("dispatch", record)
             assert self._lane is not None
             try:
                 self._lane.submit(self._submit, record)
             except BaseException:
-                self._busy = False
                 with self._handoff_lock:
                     withdrawn = self._command is record
                     if withdrawn:
                         self._command = None
+                # If take won, keep the identity for a possible authoritative
+                # late ack (e.g. launcher mismatch), even though admissions fail.
+                if withdrawn:
+                    self._dispatching = None
                 self._event("dispatch_failed", record, "withdrawn" if withdrawn else "uncertain")
                 if withdrawn:
-                    self._release_active(record, "command_withdrawal")
+                    self._retired(record, _RetirementProof.NOT_SUBMITTED, "command_withdrawal")
                     self._deliver(record, error=SubmissionError("Compute submission failed"))
                 self._fail()
                 return
@@ -325,9 +393,10 @@ class ComputeGuard:
         assert len(self._waiting) <= self._queue_capacity
         assert self._pending.keys() <= self._active.keys()
         assert not (self._active.keys() & self._waiting.keys())
-        times = [t for record in self._waiting for t in (record.queue_deadline, record.response_deadline) if t is not None]
-        times += [record.response_deadline for record in self._active
-                  if not record.result.done() and record.response_deadline is not None]
+        times = [t for record in self._waiting for t in (record.armed_queue_deadline, record.response_deadline)
+                 if t is not None]
+        times += [t for record in self._active if not record.result.done()
+                  for t in (record.armed_queue_deadline, record.response_deadline) if t is not None]
         target = min(min(times), now + 3600) if times else None
         if self._timer is not None and (target is None or self._timer.when() > target or self._timer.when() <= now):
             self._cancel_timer()
@@ -397,7 +466,11 @@ class ComputeGuard:
 
     def _ack(self, record: Record, error: Exception | None, reason: str | None = None,
              taken_at: float | None = None, backend_at: float | None = None) -> None:
-        self._busy = False
+        # A withdrawn command still owns the lane until its ack. A duplicate
+        # or stale notification cannot clear a newer dispatch reservation.
+        if self._dispatching is not record:
+            return
+        self._dispatching = None
         if self._trace is not None:
             self._event("submit_ack", record, reason or self._error_reason(error),
                         lane_taken_at=taken_at, backend_at=backend_at)
@@ -414,12 +487,19 @@ class ComputeGuard:
                         launcher_reasons=error.report.worker_context.launcher_reasons,
                     ),
                 )
+                # Launcher validation failed before pool.submit. Preserve
+                # standalone's generation-wide freeze/retirement behavior;
+                # the local no-submit evidence itself is already definitive.
+                self._record_retirement(record, _RetirementProof.NOT_SUBMITTED)
                 self._fail()
                 return
             if isinstance(error, UnavailableError):
                 self._fail()
                 return
-            self._complete(record, None, error, retirement="submit_rejected")
+            self._complete(record, None, error, proof=_RetirementProof.NOT_SUBMITTED,
+                           retirement="submit_rejected")
+        elif reason == "accepted" and record.phase is _ClaimPhase.DISPATCHING:
+            record.phase = _ClaimPhase.SUBMITTED
         self._advance()
 
     def _backend_done(self, record: Record, future: Future[Outcome]) -> None:
@@ -456,7 +536,11 @@ class ComputeGuard:
                  observed_at: float | None = None) -> None:
         if self._trace is not None:
             self._event("backend_observed", record, self._error_reason(error), backend_at=observed_at)
-        if record not in self._active:
+        if record not in self._active or record.retirement is not None:
+            return
+        # A real accepted submission ack is posted before registration of the
+        # future callback, even when the backend future is already completed.
+        if record.phase not in (_ClaimPhase.SUBMITTED, _ClaimPhase.UNCERTAIN):
             return
         if outcome is not None and self._resources is not None:
             report = self._resources
@@ -476,47 +560,56 @@ class ComputeGuard:
             return
         if self._state == "failed":
             return
-        self._complete(record, value, error)
+        self._complete(record, value, error, proof=_RetirementProof.RETIRED)
 
     def _complete(self, record: Record, value: Any, error: Exception | None,
-                  *, retirement: str = "backend_completion") -> None:
-        if record not in self._active or self._state == "failed":
+                  *, proof: _RetirementProof, retirement: str = "backend_completion") -> None:
+        if record not in self._active or record.retirement is not None:
+            return
+        if self._state == "failed":
+            # Definitive adapter rejection is still no-submit evidence.
+            # A peer's late backend result cannot prove generation retirement.
+            if proof is _RetirementProof.NOT_SUBMITTED:
+                self._record_retirement(record, proof)
             return
         assert self._loop is not None
-        self._release_active(record, retirement)
+        self._retired(record, proof, retirement)
         delivery_at = self._loop.time()
-        self._deliver(record, value, record.expiry(delivery_at, queued=False) or error, time=delivery_at)
+        self._deliver(record, value, record.expiry(delivery_at) or error, time=delivery_at)
         self._advance()
 
     def _stop_admission(self, *, graceful: bool = False) -> None:
         assert self._loop is not None
         now = self._loop.time()
 
-        def error(record: Record, *, queued: bool) -> Exception:
-            return (record.expiry(now, queued=queued) if graceful else None) or self._unavailable()
+        def error(record: Record) -> Exception:
+            return (record.expiry(now) if graceful else None) or self._unavailable()
 
         self._cancel_timer()
         for record in tuple(self._waiting):
-            self._deliver(record, error=error(record, queued=True))
+            self._deliver(record, error=error(record))
             self._remove_waiting(record, "admission_stopped")
-        for record in tuple(self._pending):
-            self._deliver(record, error=error(record, queued=False))
-            del self._pending[record]
-            self._release_active(record, "pending_withdrawal")
+        for record in tuple(self._active):
+            if record.phase is _ClaimPhase.PRECLAIM or record in self._pending:
+                self._deliver(record, error=error(record))
+                self._withdraw(record)
         with self._handoff_lock:
             command = self._command
             if command is not None:
                 self._command = None
         if command is not None:
-            self._release_active(command, "command_withdrawal")
-            self._deliver(command, error=error(command, queued=False))
+            self._retired(command, _RetirementProof.NOT_SUBMITTED, "command_withdrawal")
+            self._deliver(command, error=error(command))
 
     def _mark_uncertain(self) -> None:
         # All records left after confirmed pre-handoff withdrawals may
         # still be owned by the failing backend generation.
-        if self._trace is not None:
-            for record in self._active:
-                self._event("uncertain", record)
+        for record in self._active:
+            if record.retirement is None:
+                record.phase = _ClaimPhase.UNCERTAIN
+            # The original standalone trace labels every claim conservatively
+            # held until generation retirement, including launcher rejection.
+            self._event("uncertain", record)
 
     def _fail(self) -> None:
         newly_failed = self._state != "failed"
@@ -576,12 +669,11 @@ class ComputeGuard:
             raise ShutdownError("Compute worker retirement could not be confirmed") from None
         finally:
             await asyncio.to_thread(self._lane.shutdown, wait=True)
-        if self._trace is None:
-            self._active.clear()
-        else:
-            self._event("shutdown_proven")
-            for record in tuple(self._active):
-                self._release_active(record, "generation_retirement")
+        self._event("shutdown_proven")
+        for record in tuple(self._active):
+            self._record_retirement(record, _RetirementProof.GENERATION_TERMINATED)
+            self._release_active(record, "generation_retirement")
+        self._dispatching = None
         self._cancel_timer()
         self._state = "closed"
         self._event("state")

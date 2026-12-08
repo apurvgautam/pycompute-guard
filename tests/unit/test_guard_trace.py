@@ -234,6 +234,8 @@ async def test_trace_distinct_queue_transitions_can_share_clock_tick(monkeypatch
 
 @pytest.mark.asyncio
 async def test_trace_pending_and_command_withdrawals(monkeypatch):
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
+
     fake = Fake(slots=2, queue=0)
     guard, trace = instrument(fake)
     entered, release = threading.Event(), threading.Event()
@@ -251,12 +253,18 @@ async def test_trace_pending_and_command_withdrawals(monkeypatch):
             await until(entered.is_set)
             b = asyncio.create_task(request(guard, 11, 11))
             await until(lambda: len(guard._pending) == 1)
+            command, pending = guard._active
             b.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await b
+            assert pending.phase is _ClaimPhase.RELEASED
+            assert pending.retirement is _RetirementProof.NOT_SUBMITTED
             a.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await a
+            assert command.phase is _ClaimPhase.RELEASED
+            assert command.retirement is _RetirementProof.NOT_SUBMITTED
+            assert guard._dispatching is command  # withdrawn ack still outstanding
         finally:
             release.set()
             await asyncio.gather(a, return_exceptions=True)
@@ -363,16 +371,28 @@ async def test_trace_deterministic_expiry_and_pre_admission_rejection(monkeypatc
     (SerializationError("hidden", stage="argument"), "serialization_failed"),
     (SubmissionError("hidden"), "submission_failed"),
 ])
-async def test_trace_proven_submission_failure(error, reason):
+async def test_trace_proven_submission_failure(error, reason, monkeypatch):
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
+
     class Reject(Fake):
         def submit(self, fn, args, kwargs):
             raise error
 
     guard, trace = instrument(Reject())
+    release_active = guard._release_active
+    releases = []
+
+    def release(record, reason):
+        assert record.phase is _ClaimPhase.RETIRED
+        releases.append(record.retirement)
+        release_active(record, reason)
+
+    monkeypatch.setattr(guard, "_release_active", release)
     async with guard:
         with pytest.raises(type(error)):
             await request(guard, 40, 40)
         assert guard.state == "ready"
+        assert releases == [_RetirementProof.NOT_SUBMITTED]
     events = trace.drain()
     assert replay(events, slots=1, queue=1) == (set(), set(), set())
     assert reasons(events, 40, "submit_ack") == [reason]
@@ -384,6 +404,8 @@ async def test_trace_proven_submission_failure(error, reason):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("proven", [True, False])
 async def test_trace_uncertain_after_backend_failure_never_retires_on_late_result(proven):
+    from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
+
     class Retirement(Fake):
         def shutdown(self):
             super().shutdown()
@@ -396,6 +418,7 @@ async def test_trace_uncertain_after_backend_failure_never_retires_on_late_resul
     a = asyncio.create_task(request(guard, 50, 50))
     b = asyncio.create_task(request(guard, 51, 51))
     await until(lambda: len(fake.submissions) == 2 and not guard._busy)
+    records = tuple(guard._active)
     queued = asyncio.create_task(request(guard, 52, 52))
     await until(lambda: len(guard._waiting) == 1)
     try:
@@ -407,13 +430,17 @@ async def test_trace_uncertain_after_backend_failure_never_retires_on_late_resul
         await asyncio.sleep(0)
         await until(lambda: fake.shutdown_count == 1)
         assert len(guard._active) == 2
+        assert all(r.phase is _ClaimPhase.UNCERTAIN and r.retirement is None for r in records)
     finally:
         fake.retire.set()
     if proven:
         await guard.close()
+        assert all(r.phase is _ClaimPhase.RELEASED
+                   and r.retirement is _RetirementProof.GENERATION_TERMINATED for r in records)
     else:
         with pytest.raises(ShutdownError):
             await guard.close()
+        assert all(r.phase is _ClaimPhase.UNCERTAIN and r.retirement is None for r in records)
     events = trace.drain()
     waiting, active, pending = replay(events, slots=2, queue=1)
     assert not waiting and not pending and len(active) == (0 if proven else 2)

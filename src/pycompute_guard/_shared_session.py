@@ -8,6 +8,7 @@ No reopening or independent registration lifecycle is owned by this session.
 from __future__ import annotations
 
 import asyncio
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
@@ -24,7 +25,10 @@ if TYPE_CHECKING:
 
 _Reply = Result | ErrorCode
 _RPC_SECONDS = 2.0
-_RETRY_SECONDS = 0.05
+_POLL_MIN_SECONDS = 0.1
+_POLL_MAX_SECONDS = 0.25
+_RETRY_SECONDS = 0.1
+_MAX_RETRY_SECONDS = 1.0
 
 
 class _FakeRpc(Protocol):
@@ -52,9 +56,13 @@ class _Lane:
     attempt: _LaneAttempt | None = None
     task: asyncio.Task[bool] | None = None
     timer: asyncio.TimerHandle | None = None
+    timer_token: object | None = None
     deadline: float = 0.0
     replied: bool = False
     poisoned: bool = False
+    poll_due: float | None = None
+    retry: float = _RETRY_SECONDS
+    uncertain_reply: bool = False
 
 
 class _SharedSession:
@@ -127,8 +135,16 @@ class _SharedSession:
         """Called by the guard owner after a synchronous state change."""
         for lane in self.lanes:
             record = lane.record
-            if record is None or lane.poisoned or lane.attempt is not None or lane.timer is not None:
+            if record is None or lane.poisoned or lane.attempt is not None:
                 continue
+            if lane.timer is not None:
+                if lane.poll_due is None or lane.history.proof is None:
+                    continue
+                # Local retirement disarms a pending queued READ. Settlement
+                # is independent; it need not wait for observation cadence.
+                # Never bypass an uncertainty backoff or an unjoined RPC.
+                self._cancel_timer(lane)
+                lane.poll_due = None
             row = lane.history.observed
             proof = lane.history.proof
             if proof is not None:
@@ -142,14 +158,36 @@ class _SharedSession:
     def _cancel_timer(self, lane: _Lane) -> None:
         if lane.timer is not None:
             lane.timer.cancel()
+        lane.timer = None
+        lane.timer_token = None
+
+    def _schedule(self, lane: _Lane, due: float, callback: Callable[[], None]) -> None:
+        assert lane.timer is None and lane.timer_token is None
+        token = object()
+        lane.timer_token = token
+
+        def fire() -> None:
+            if lane.timer_token is not token:
+                return
             lane.timer = None
+            lane.timer_token = None
+            # asyncio may dispatch a call_at one clock tick early. Never
+            # consume the selected delay early or accumulate missed polls.
+            if self.loop.time() < due:
+                self._schedule(lane, due, callback)
+            else:
+                callback()
+
+        lane.timer = self.loop.call_at(due, fire)
 
     def _issue(self, lane: _Lane, op: Operation) -> None:
         attempt = lane.history.issue(op)
         lane.attempt = attempt
         lane.replied = False
+        lane.poll_due = None
+        lane.uncertain_reply = False
         lane.deadline = self.loop.time() + _RPC_SECONDS
-        lane.timer = self.loop.call_at(lane.deadline, self._expired, lane, attempt)
+        self._schedule(lane, lane.deadline, lambda: self._expired(lane, attempt))
         # The task is not a caller child and it never accesses the record.
         def emit(reply: _Reply) -> None:
             self.loop.call_soon_threadsafe(self._reply, lane, attempt, reply)
@@ -160,10 +198,6 @@ class _SharedSession:
 
     def _expired(self, lane: _Lane, attempt: _LaneAttempt) -> None:
         if lane.attempt is not attempt:
-            return
-        lane.timer = None
-        if self.loop.time() < lane.deadline:
-            lane.timer = self.loop.call_at(lane.deadline, self._expired, lane, attempt)
             return
         if not lane.replied:
             self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
@@ -203,6 +237,14 @@ class _SharedSession:
             self.stop()
         else:
             self.guard._event("shared_rpc_apply", record, observation.name, time=now)
+            lane.uncertain_reply = observation is _LaneObservation.UNAVAILABLE
+            if not lane.uncertain_reply:
+                # An authoritative, identity/history-checked result resets
+                # transient backoff even when admission remains stopped.
+                lane.retry = _RETRY_SECONDS
+                row = lane.history.observed
+                if row is not None and row.state == "QUEUED" and lane.history.proof is None:
+                    lane.poll_due = now + random.uniform(_POLL_MIN_SECONDS, _POLL_MAX_SECONDS)
             status = lane.history.registration_status
             if status != "ACTIVE":
                 for item in self.lanes:
@@ -236,6 +278,10 @@ class _SharedSession:
             joined = task.result() is True
         except BaseException:
             joined = False
+        if self.loop.time() >= lane.deadline:
+            # The join callback can win the race with the deadline timer.
+            # A logical reply is not evidence of timely physical cleanup.
+            self._expired(lane, attempt)
         if not lane.replied:
             self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
         if not joined:
@@ -249,15 +295,27 @@ class _SharedSession:
                 del self.claims[record]
                 lane.record = None
                 self.guard._release_active(record, "ledger_ack")
-            elif lane.record is not None:
-                # Retry/poll only after physical cleanup and bounded delay.
-                lane.timer = self.loop.call_later(_RETRY_SECONDS, self._retry, lane)
+                lane.poll_due = None
+            elif lane.uncertain_reply:
+                # Transport uncertainty is not ledger progress. Back off
+                # from positive cleanup; retry only this retained identity.
+                delay = min(_MAX_RETRY_SECONDS, lane.retry * random.uniform(1.0, 1.25))
+                lane.retry = min(_MAX_RETRY_SECONDS, lane.retry * 2)
+                self._schedule(lane, self.loop.time() + delay, lambda: self._retry(lane))
+            elif lane.poll_due is not None and lane.history.proof is None and self.gate:
+                # Independent queued READ cadence, measured from the valid
+                # result. A slow cleanup can consume the delay, but there is
+                # still exactly one next poll and no attempt before join.
+                self._schedule(lane, lane.poll_due, lambda: self._retry(lane))
+            else:
+                lane.poll_due = None
         self.changed.set()
         self.guard._advance()
 
     def _retry(self, lane: _Lane) -> None:
-        lane.timer = None
-        self.drive()
+        lane.poll_due = None
+        self.guard._advance()
+        self.changed.set()
 
     async def drain(self) -> None:
         """Keep owned reconciliation alive during backend teardown.

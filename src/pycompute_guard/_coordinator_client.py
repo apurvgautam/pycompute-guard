@@ -1,0 +1,412 @@
+"""Private one-attempt coordinator HTTPS client (IPv4-only foundation).
+
+An owner must reserve its lane/lifecycle operation before constructing an
+attempt, and independently disarm it at the exposed absolute deadline. A
+timeout is a logical decision, never proof that the request did not commit.
+The attempt remains accounted until its transport cleanup positively joins.
+
+HTTPX's public API provides per-phase timeouts, not a cancellable, joined
+system resolver. DNS names are currently refused; no name-to-IP substitution,
+SNI override, ambient resolver workaround or insecure fallback is permitted.
+DNS deployments remain blocked pending bounded resolver/backend certification.
+"""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import re
+import ssl
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from enum import StrEnum
+from http import HTTPStatus
+from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
+from typing import cast
+from urllib.request import Request as CookieRequest
+
+from ._coordinator_config import SharedConfig, normalize_origin, validate_domain_id, validate_id
+from ._coordinator_files import ProtectedFilePolicy, load_credential
+from ._coordinator_protocol import (
+    ERROR_STATUS,
+    MAX_BODY_BYTES,
+    ROUTES,
+    ErrorCode,
+    Listener,
+    ProtocolError,
+    Request,
+    Result,
+    Role,
+    check_request_scope,
+    check_response_identity,
+    encode_request,
+    parse_response,
+)
+from ._coordinator_tls import build_client_tls_context
+from .errors import ConfigurationError, LifecycleError, UnavailableError
+
+try:
+    import httpx
+except ModuleNotFoundError as exc:
+    if exc.name != "httpx":
+        raise
+    raise ImportError("Install pycompute-guard[shared] for coordinator HTTPS") from None
+
+
+RPC_DEADLINE_SECONDS = 2.0
+# Inactivity timeouts, not elapsed-time guarantees. The owner accounts for
+# work past the absolute deadline until positive cleanup.
+_PHASE_TIMEOUT_SECONDS = 0.75
+_MAX_HEADER_BYTES = 8192
+_MAX_HEADER_FIELDS = 32
+_STATUSES = frozenset({200, *ERROR_STATUS.values()})
+_TOKEN = re.compile(rb"[a-f0-9]{64}")
+
+
+class _DenyCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie: Cookie, request: CookieRequest) -> bool:
+        return False
+
+    def return_ok(self, cookie: Cookie, request: CookieRequest) -> bool:
+        return False
+
+
+class AttemptKind(StrEnum):
+    REPLY = "REPLY"
+    UNAVAILABLE = "UNAVAILABLE"
+    PROTOCOL_ERROR = "PROTOCOL_ERROR"
+    TIMEOUT = "TIMEOUT"
+    CANCELLED = "CANCELLED"
+    CLEANUP_UNCONFIRMED = "CLEANUP_UNCONFIRMED"
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptOutcome:
+    kind: AttemptKind
+    reply: Result | ErrorCode | None = field(default=None, repr=False)
+
+
+def _response_length(response: httpx.Response) -> int:
+    """Check *parser-visible* response status and headers, not raw wire bytes."""
+    status = response.status_code
+    if response.http_version != "HTTP/1.1" or status not in _STATUSES:
+        raise ProtocolError()
+    # HTTPX documents these response extensions as byte strings. Checking the
+    # raw reason phrase avoids a lossy ASCII decode in its convenience accessor.
+    reason = response.extensions.get("reason_phrase")
+    phrases = {HTTPStatus(status).phrase.encode("ascii")}
+    if status == 413:
+        # Standard phrase changed across supported Python minors.
+        phrases.update({b"Request Entity Too Large", b"Content Too Large"})
+    if type(reason) is not bytes or reason not in phrases:
+        raise ProtocolError()
+    headers = response.headers.raw
+    if len(headers) > _MAX_HEADER_FIELDS:
+        raise ProtocolError()
+    expected = {
+        b"content-type": b"application/json",
+        b"connection": b"close",
+        b"cache-control": b"no-store",
+    }
+    if status == 401:
+        expected[b"www-authenticate"] = b"Bearer"
+    elif status == 405:
+        expected[b"allow"] = b"POST"
+    length: int | None = None
+    seen: set[bytes] = set()
+    # HTTP/1.1 SP status SP phrase CRLF; final CRLF. Account for reconstructed
+    # decoded fields, including ': ' and CRLF. Parser normalization can hide
+    # equivalent raw Content-Length duplicates or original whitespace.
+    total = len(b"HTTP/1.1 000 \r\n\r\n") + len(reason)
+    for name, value in headers:
+        total += len(name) + len(value) + 4
+        if total > _MAX_HEADER_BYTES:
+            raise ProtocolError()
+        name = name.lower()
+        if name in seen:
+            raise ProtocolError()
+        seen.add(name)
+        if name == b"content-length":
+            if not 1 <= len(value) <= 4 or not value.isdigit():
+                raise ProtocolError()
+            length = int(value)
+            if not 2 <= length <= MAX_BODY_BYTES or str(length).encode("ascii") != value:
+                raise ProtocolError()
+        elif name not in expected or value != expected[name]:
+            # Includes Set-Cookie/Set-Cookie2, encoding, redirects and arbitrary
+            # additions. They cannot become valid owner observations.
+            raise ProtocolError()
+    if length is None or seen != {b"content-length", *expected}:
+        raise ProtocolError()
+    return length
+
+
+class CoordinatorClient:
+    """Validated, immutable provisioned settings; no persistent HTTP client.
+
+    The state owner sets the concurrency ceiling across reservations and supplies
+    authoritative lane limits. This class additionally refuses reuse of a lane
+    or lifecycle reservation until its previous attempt positively joins.
+    A failed close leaves that reservation poisoned, not released. The owner
+    must stop admissions but can still use different settlement reservations.
+    """
+
+    def __init__(
+        self, *, acquire_url: str, observe_url: str, settlement_url: str,
+        ssl_context: ssl.SSLContext, credential: bytes,
+        role: Role, domain_id: str, slot_id: str | None = None,
+        project_id: str | None = None,
+    ) -> None:
+        origins = tuple(normalize_origin(value) for value in (
+            acquire_url, observe_url, settlement_url,
+        ))
+        hosts = {origin[8:].rsplit(":", 1)[0] for origin in origins}
+        if len(hosts) != 1 or len(set(origins)) != 3:
+            raise ConfigurationError("Invalid coordinator origins")
+        # Verified candidate backend path uses the literal address and no
+        # getaddrinfo. Hostnames are not silently resolved or remapped.
+        host = next(iter(hosts))
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            raise UnavailableError("Coordinator DNS transport cleanup is not certified") from None
+        if (
+            not ssl.HAS_NEVER_CHECK_COMMON_NAME
+            or ssl_context.protocol != ssl.PROTOCOL_TLS_CLIENT
+            or ssl_context.verify_mode != ssl.CERT_REQUIRED
+            or not ssl_context.check_hostname
+            or ssl_context.hostname_checks_common_name
+            or ssl_context.minimum_version != ssl.TLSVersion.TLSv1_2
+            or ssl_context.keylog_filename is not None
+            or ssl_context.cert_store_stats()["x509_ca"] < 1
+        ):
+            raise ConfigurationError("Invalid coordinator client TLS context")
+        if type(credential) is not bytes or not _TOKEN.fullmatch(credential):
+            raise ConfigurationError("Invalid coordinator credential")
+        if not isinstance(role, Role):
+            raise ConfigurationError("Invalid coordinator role")
+        if role == Role.SLOT and (slot_id is None or project_id is None):
+            raise ConfigurationError("Missing coordinator enrollment identity")
+        if role == Role.ADMIN and slot_id is not None:
+            raise ConfigurationError("Invalid coordinator admin identity")
+        self._origins: dict[Listener, str] = dict(zip((Listener.ACQUIRE, Listener.OBSERVE, Listener.SETTLEMENT), origins))
+        # Must be created by build_client_tls_context by the provisioner and
+        # never modified by the owner while serving.
+        self._ssl_context: ssl.SSLContext = ssl_context
+        self._credential: bytes = credential
+        self._role: Role = role
+        self._domain_id: str = validate_domain_id(domain_id)
+        self._slot_id: str | None = None if slot_id is None else validate_id(slot_id)
+        self._project_id: str | None = None if project_id is None else validate_id(project_id)
+        self._active: dict[int | None, RpcAttempt] = {}
+
+    @classmethod
+    def from_shared_config(cls, config: SharedConfig, policy: ProtectedFilePolicy) -> CoordinatorClient:
+        """Explicit provisioning step; not invoked by standalone guards."""
+        context = build_client_tls_context(config.ca_file, policy)
+        credential = load_credential(config.credential_file, policy)
+        return cls(
+            acquire_url=config.acquire_url, observe_url=config.observe_url,
+            settlement_url=config.settlement_url, ssl_context=context, credential=credential,
+            role=Role.SLOT, domain_id=config.domain_id, slot_id=config.slot_id,
+            project_id=config.project_id,
+        )
+
+    def attempt(self, request: Request, *, lanes: int | None = None) -> RpcAttempt:
+        check_request_scope(
+            request, role=self._role, domain_id=self._domain_id,
+            slot_id=self._slot_id, lanes=lanes,
+        )
+        lane = request.fields.get("lane")
+        reservation = lane if type(lane) is int else None
+        if reservation in self._active:
+            raise LifecycleError("Previous coordinator attempt cleanup has not joined")
+        attempt = RpcAttempt(self, request, lanes=lanes, reservation=reservation)
+        self._active[reservation] = attempt
+        return attempt
+
+
+class RpcAttempt:
+    """One execution and one cleanup, both under the same owner reservation.
+
+    `deadline` is usable by the owner without waiting for cleanup. `outcome`
+    reports logical timeout/cancellation while cleanup may still be pending.
+    `run` returns only after joining the exchange; CLEANUP_UNCONFIRMED or a
+    false cleanup_joined flag permanently retain the reservation. The caller
+    must not infer any ledger state from a non-REPLY outcome.
+    """
+
+    def __init__(
+        self, owner: CoordinatorClient, request: Request, *,
+        lanes: int | None, reservation: int | None,
+    ) -> None:
+        self._owner = owner
+        self._request = request
+        self._lanes = lanes
+        self._reservation = reservation
+        self._loop = asyncio.get_running_loop()
+        self._deadline = self._loop.time() + RPC_DEADLINE_SECONDS
+        self._started = False
+        self._stop_requested = False
+        self._cleanup_joined = False
+        self._outcome: AttemptOutcome | None = None
+
+    @property
+    def deadline(self) -> float:
+        return self._deadline
+
+    @property
+    def outcome(self) -> AttemptOutcome | None:
+        return self._outcome
+
+    @property
+    def cleanup_joined(self) -> bool:
+        return self._cleanup_joined
+
+    def _stopped(self) -> bool:
+        return self._stop_requested or self._loop.time() >= self.deadline
+
+    async def _exchange(self) -> AttemptOutcome:
+        """Never detached. Let HTTPX finish its own timeout/close pathway.
+
+        In particular, injecting asyncio.CancelledError into HTTPcore's TLS
+        setup can interrupt it before the connected stream is owned by the
+        pool. We do not cancel the child at logical expiry; signal stop
+        cooperatively, close as soon as the active phase unwinds and join.
+        Inactivity-limited phases may outlast the deadline (e.g. a drip of
+        response headers). A stalled cleanup stays reserved indefinitely.
+        """
+        client: httpx.AsyncClient | None = None
+        transport: httpx.AsyncHTTPTransport | None = None
+        response: httpx.Response | None = None
+        outcome = AttemptOutcome(AttemptKind.UNAVAILABLE)
+        cleanup_ok = True
+        try:
+            if self._stopped():
+                return AttemptOutcome(AttemptKind.TIMEOUT)
+            context = self._owner._ssl_context
+            limits = httpx.Limits(max_connections=1, max_keepalive_connections=0)
+            transport = httpx.AsyncHTTPTransport(
+                verify=context, trust_env=False, http1=True, http2=False,
+                limits=limits, proxy=None, retries=0,
+            )
+            jar = CookieJar(policy=_DenyCookies())
+            client = httpx.AsyncClient(
+                verify=context, trust_env=False, http1=True, http2=False,
+                limits=limits, proxy=None, follow_redirects=False, transport=transport,
+                cookies=jar, timeout=httpx.Timeout(_PHASE_TIMEOUT_SECONDS),
+            )
+            request = self._request
+            origin = self._owner._origins[ROUTES[request.operation].listener]
+            body = encode_request(request)
+            headers = {
+                "Host": origin[8:], "Content-Type": "application/json",
+                "Content-Length": str(len(body)), "Connection": "close",
+                "Accept": "application/json", "Accept-Encoding": "identity",
+                "User-Agent": "pycompute-guard/1",
+                "Authorization": "Bearer " + self._owner._credential.decode("ascii"),
+            }
+            outgoing = httpx.Request("POST", origin + request.operation.value,
+                                     headers=headers, content=body)
+            if self._stopped():
+                return AttemptOutcome(AttemptKind.TIMEOUT)
+            response = await client.send(outgoing, stream=True, follow_redirects=False)
+            if self._stopped():
+                return AttemptOutcome(AttemptKind.TIMEOUT)
+            length = _response_length(response)
+            data = bytearray()
+            # HTTPX 0.28's public iterator is an async generator. Close it
+            # explicitly even when rejecting midway; do not defer its
+            # finalization to a background async-generator hook.
+            stream = cast(AsyncGenerator[bytes, None], response.aiter_raw())
+            async with aclosing(stream):
+                async for chunk in stream:
+                    if self._stopped():
+                        return AttemptOutcome(AttemptKind.TIMEOUT)
+                    if len(data) + len(chunk) > length:
+                        raise ProtocolError()
+                    data.extend(chunk)
+            if len(data) != length or len(jar):
+                raise ProtocolError()
+            reply = parse_response(request.operation, response.status_code, bytes(data))
+            if isinstance(reply, Result):
+                check_response_identity(
+                    request, reply, role=self._owner._role, slot_id=self._owner._slot_id,
+                    project_id=self._owner._project_id, lanes=self._lanes,
+                )
+            outcome = AttemptOutcome(AttemptKind.REPLY, reply)
+        except (ProtocolError, httpx.RemoteProtocolError):
+            outcome = AttemptOutcome(AttemptKind.PROTOCOL_ERROR)
+        except httpx.RequestError:
+            # Sanitized transport uncertainty, including inactive phase timeout.
+            pass
+        except asyncio.CancelledError:
+            # Event-loop teardown or unauthorized child cancellation is not a
+            # positive join of backend resources. Poison this reservation.
+            cleanup_ok = False
+            outcome = AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
+        except Exception:
+            # An unexpected backend/decoder failure may have interrupted close
+            # before the library can report it. Do not permit another attempt.
+            cleanup_ok = False
+            outcome = AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
+        finally:
+            if response is not None:
+                try:
+                    await response.aclose()
+                except (Exception, asyncio.CancelledError):
+                    cleanup_ok = False
+            try:
+                if client is not None:
+                    await client.aclose()
+                elif transport is not None:
+                    await transport.aclose()
+            except (Exception, asyncio.CancelledError):
+                cleanup_ok = False
+            self._cleanup_joined = cleanup_ok
+        if not cleanup_ok:
+            return AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
+        return outcome
+
+    async def run(self) -> AttemptOutcome:
+        if self._started or asyncio.get_running_loop() != self._loop:
+            raise LifecycleError("Coordinator attempt cannot be run twice or on another loop")
+        self._started = True
+        task = self._loop.create_task(self._exchange())
+        cancelled = False
+        try:
+            try:
+                # asyncio.wait does not propagate timeout/cancellation to the
+                # child. At logical expiry request cooperative close, then
+                # continue owning its physical cleanup even under cancellation.
+                await asyncio.wait({task}, timeout=max(0.0, self.deadline - self._loop.time()))
+            except asyncio.CancelledError:
+                cancelled = True
+            if cancelled or self._stopped() or not task.done():
+                self._stop_requested = True
+                self._outcome = AttemptOutcome(
+                    AttemptKind.CANCELLED if cancelled else AttemptKind.TIMEOUT,
+                )
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    self._stop_requested = True
+                    self._outcome = AttemptOutcome(AttemptKind.CANCELLED)
+            if task.cancelled() or not self._cleanup_joined:
+                self._outcome = AttemptOutcome(AttemptKind.CLEANUP_UNCONFIRMED)
+            else:
+                result = task.result()
+                if cancelled:
+                    self._outcome = AttemptOutcome(AttemptKind.CANCELLED)
+                elif self._stopped():
+                    self._outcome = AttemptOutcome(AttemptKind.TIMEOUT)
+                else:
+                    self._outcome = result
+            if cancelled:
+                raise asyncio.CancelledError()
+            return self._outcome
+        finally:
+            if self._cleanup_joined and task.done() and not task.cancelled():
+                del self._owner._active[self._reservation]

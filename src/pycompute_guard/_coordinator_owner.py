@@ -27,6 +27,7 @@ from ._coordinator_schema import (
     MAX_SEQUENCE, CommitUncertainError, LaneRow, LedgerError, LedgerSnapshot,
     SlotRow, validate_ledger,
 )
+from ._coordinator_trace import CoordinatorTrace, TraceOutcome
 from ._coordinator_views import (
     AgeContext, Readiness, lane_result, projects_result, registration_result,
     status_result,
@@ -69,7 +70,8 @@ class CoordinatorOwner:
     """
 
     def __init__(self, connection: sqlite3.Connection, config: CoordinatorConfig, *,
-                 check_headroom: Callable[[], None], clock_ns: Callable[[], int]) -> None:
+                 check_headroom: Callable[[], None], clock_ns: Callable[[], int],
+                 trace: CoordinatorTrace | None = None) -> None:
         self._thread = current_thread()
         self._connection = connection
         self._config = config
@@ -78,8 +80,13 @@ class CoordinatorOwner:
         self._last_ns: int | None = None
         self._readiness = Readiness.UNAVAILABLE
         self._busy = True
+        self._trace = trace
+        if trace is not None:
+            trace._bind()
+        self._trace_entry_ns = trace.sample_ns() if trace is not None else None
         before = self._snapshot()
-        self._transaction(before, lambda snapshot: self._stop_queues(snapshot, "RESTART", uncertain=True))
+        self._transaction(before, lambda snapshot: self._stop_queues(snapshot, "RESTART", uncertain=True),
+                          operation="STARTUP")
         self._readiness = Readiness.READY
         self._busy = False
 
@@ -93,6 +100,8 @@ class CoordinatorOwner:
                 or self._readiness == Readiness.UNAVAILABLE):
             raise WireError(ErrorCode.UNAVAILABLE)
         self._busy = True
+        if self._trace is not None:
+            self._trace_entry_ns = self._trace.sample_ns()
 
     def _snapshot(self) -> LedgerSnapshot:
         try:
@@ -151,7 +160,9 @@ class CoordinatorOwner:
         return plan.snapshot
 
     def _transaction(self, before: LedgerSnapshot,
-                     change: Callable[[LedgerSnapshot], LedgerSnapshot]) -> LedgerSnapshot:
+                     change: Callable[[LedgerSnapshot], LedgerSnapshot], *,
+                     operation: Operation | str,
+                     admitted: AuthenticatedRequest | None = None) -> LedgerSnapshot:
         """Prove committed input and proposed output under the writer lock.
 
         A change callback is exclusively internal and must have already passed
@@ -172,7 +183,13 @@ class CoordinatorOwner:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK").close()
             except BaseException:
+                if self._trace is not None:
+                    self._trace._record(operation, admitted, self._trace_entry_ns,
+                                        TraceOutcome.ROLLBACK_UNCERTAIN)
                 raise LedgerError("Owner rollback unavailable; discard connection") from None
+            if self._trace is not None:
+                self._trace._record(operation, admitted, self._trace_entry_ns,
+                                    TraceOutcome.PRECOMMIT_FAILED)
             if isinstance(error, Exception):
                 raise LedgerError("Owner transaction unavailable") from None
             raise
@@ -184,7 +201,13 @@ class CoordinatorOwner:
             self._readiness = Readiness.UNAVAILABLE
             # Do not rollback/retry/inspect a potentially committed command.
             # Only a new, fully validated store and owner can establish state.
+            if self._trace is not None:
+                self._trace._record(operation, admitted, self._trace_entry_ns,
+                                    TraceOutcome.COMMIT_UNCERTAIN)
             raise CommitUncertainError("Owner commit outcome unknown; discard connection") from None
+        if self._trace is not None:
+            self._trace._record(operation, admitted, self._trace_entry_ns,
+                                TraceOutcome.COMMITTED, before, proposed)
         return proposed
 
     def _stop_queues(self, snapshot: LedgerSnapshot, reason: str, *,
@@ -288,7 +311,8 @@ class CoordinatorOwner:
                 self._write_slot(updated)
                 return _with_slot(snapshot, updated)
 
-            return registration_result(self._transaction(before, close), admitted)
+            return registration_result(self._transaction(
+                before, close, operation=operation, admitted=admitted), admitted)
 
         row = next(r for r in before.lanes if r.slot_id == slot.slot_id and r.lane == q["lane"])
         seq = cast(int, q["seq"])
@@ -314,7 +338,8 @@ class CoordinatorOwner:
                                admitted_ns=admitted_ns, now_ns=self._sample())
                 return self._apply(snapshot, plan)
 
-            return lane_result(self._transaction(before, admit), admitted)
+            return lane_result(self._transaction(
+                before, admit, operation=operation, admitted=admitted), admitted)
         if operation == Operation.CANCEL and slot.status in ("ACTIVE", "FENCED"):
             return self._lane_transition(before, admitted, _terminal(
                 replace(row, seq=seq, wait_ms=None), "CANCELLED", "SEALED_UNSEEN"))
@@ -347,7 +372,8 @@ class CoordinatorOwner:
                 rows.append(row)
             return replace(_with_slot(snapshot, updated), lanes=tuple(rows))
 
-        return registration_result(self._transaction(before, register), admitted)
+        return registration_result(self._transaction(
+            before, register, operation=admitted.request.operation, admitted=admitted), admitted)
 
     def _current(self, before: LedgerSnapshot, admitted: AuthenticatedRequest, row: LaneRow) -> Result:
         operation, q = admitted.request.operation, admitted.request.fields
@@ -374,7 +400,8 @@ class CoordinatorOwner:
                 return self._apply(changed, schedule(changed, now_ns=self._sample()))
             return changed
 
-        return lane_result(self._transaction(before, transition), admitted)
+        return lane_result(self._transaction(
+            before, transition, operation=admitted.request.operation, admitted=admitted), admitted)
 
     def tick(self) -> None:
         """An explicitly ordered timer event, never a transport-side poll."""
@@ -384,7 +411,7 @@ class CoordinatorOwner:
                 return
             before = self._snapshot()
             self._transaction(before, lambda snapshot: self._apply(
-                snapshot, schedule(snapshot, now_ns=self._sample())))
+                snapshot, schedule(snapshot, now_ns=self._sample())), operation="TICK")
         except LedgerError:
             raise WireError(ErrorCode.UNAVAILABLE) from None
         finally:
@@ -398,7 +425,8 @@ class CoordinatorOwner:
                 return
             self._readiness = Readiness.DRAINING
             before = self._snapshot()
-            self._transaction(before, lambda snapshot: self._stop_queues(snapshot, "SHUTDOWN"))
+            self._transaction(before, lambda snapshot: self._stop_queues(snapshot, "SHUTDOWN"),
+                              operation="SHUTDOWN")
         except LedgerError:
             raise WireError(ErrorCode.UNAVAILABLE) from None
         finally:

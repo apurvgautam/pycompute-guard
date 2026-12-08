@@ -22,6 +22,7 @@ from ._coordinator_owner import CoordinatorOwner
 from ._coordinator_protocol import ErrorCode, Listener, Operation, Result, WireError
 from ._coordinator_store import open_store
 from ._coordinator_tls import build_server_tls_context
+from ._coordinator_trace import CoordinatorTrace
 from ._coordinator_transport import CoordinatorTransport
 from ._coordinator_views import Readiness
 from .errors import ConfigurationError, UnavailableError
@@ -154,6 +155,7 @@ def _cleanup(mailbox: _Mailbox, transport: CoordinatorTransport) -> None:
 
 def run_coordinator_service(
     config_file: str, policy: ProtectedFilePolicy, *, stop: Event, ready: Event,
+    trace: CoordinatorTrace | None = None,
 ) -> None:
     """Run one private foreground service using protected existing state.
 
@@ -163,6 +165,7 @@ def run_coordinator_service(
     configuration/credentials/TLS and durable startup recovery succeed.
     A stop request is observed at owner scheduling boundaries; a fault
     instead closes admissions without performing a shutdown transaction.
+    An explicit private trace is diagnostic only; inspect after service join.
     """
     global _QUARANTINED
     ready.clear()
@@ -173,14 +176,14 @@ def run_coordinator_service(
     context = build_server_tls_context(
         config.transport.tls_cert_file, config.transport.tls_key_file, policy, policy,
     )
-    admission = DispatchAdmission(config, registry)
+    admission = DispatchAdmission(config, registry, trace=trace)
     mailbox: _Mailbox = OwnerMailbox()
     transport = CoordinatorTransport(config, context, admission, mailbox)
     stack = ExitStack()
     try:
         store = stack.enter_context(open_store(config, policy))
         owner = CoordinatorOwner(store.connection, config, check_headroom=store.check_headroom,
-                                 clock_ns=monotonic_ns)
+                                 clock_ns=monotonic_ns, trace=trace)
         startup_cleanup_uncertain = False
         stop_cleanup_uncertain = False
         try:

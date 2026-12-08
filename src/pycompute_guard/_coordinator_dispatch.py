@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic_ns
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from ._coordinator_config import CoordinatorConfig
 from ._coordinator_files import Principal, PrincipalRegistry
@@ -30,6 +31,9 @@ from ._coordinator_protocol import (
 )
 from .errors import ConfigurationError
 
+if TYPE_CHECKING:
+    from ._coordinator_trace import CoordinatorTrace
+
 _NS = 1_000_000_000
 _MAX_CLOCK_NS = 2**63 - 1
 
@@ -46,6 +50,8 @@ class AuthenticatedRequest:
     principal: Principal
     request: Request
     listener: Listener
+    # Private timing only: absent for direct synthetic envelopes or trace off.
+    framed_receipt_ns: int | None = None
 
 
 @dataclass(slots=True)
@@ -78,6 +84,7 @@ class DispatchAdmission:
     def __init__(
         self, config: CoordinatorConfig, registry: PrincipalRegistry, *,
         clock_ns: Callable[[], int] = monotonic_ns,
+        trace: CoordinatorTrace | None = None,
     ) -> None:
         if type(config) is not CoordinatorConfig or type(registry) is not PrincipalRegistry:
             raise ConfigurationError("Invalid dispatch enrollment")
@@ -108,6 +115,7 @@ class DispatchAdmission:
         for listener in (Listener.OBSERVE, Listener.SETTLEMENT):
             buckets[admin, listener] = _Bucket(4, 8, 8 * _NS)
         self._buckets = MappingProxyType(buckets)
+        self._trace = trace
         self._clock_ns = clock_ns
         self._last_ns: int | None = None
         self._lock = Lock()
@@ -158,6 +166,7 @@ class DispatchAdmission:
 
     def admit(self, listener: Listener, framed: FramedRequest) -> AuthenticatedRequest:
         """Authorize one framed RPC and charge its process-local rate bucket."""
+        receipt_ns = self._trace.sample_ns() if self._trace is not None else None
         if type(framed) is not FramedRequest:
             raise WireError()
         if (type(listener) is not Listener or type(framed.operation) is not Operation
@@ -172,4 +181,4 @@ class DispatchAdmission:
         request = parse_request(framed.operation, framed.body)
         self._check_scope(principal, request)
         self._take_token(principal, listener)
-        return AuthenticatedRequest(principal, request, listener)
+        return AuthenticatedRequest(principal, request, listener, receipt_ns)

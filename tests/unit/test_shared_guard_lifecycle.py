@@ -231,6 +231,58 @@ async def test_close_while_status_inflight_stops_start_without_cyclic_wait() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_start", [False, True])
+async def test_registration_interruption_does_not_log_shield_exception(cancel_start: bool) -> None:
+    loop = asyncio.get_running_loop()
+    previous_handler = loop.get_exception_handler()
+    contexts: list[dict] = []
+    loop.set_exception_handler(lambda loop, context: contexts.append(context))
+    try:
+        guard, backend, rpc = setup()
+        starting = asyncio.create_task(guard.start())
+        attempt = await register(rpc)
+        nonce = nonce_of(attempt)
+        closing = None
+        if cancel_start:
+            starting.cancel()
+        else:
+            closing = asyncio.create_task(guard.close())
+        await until(lambda: backend.shutdown_count == 1)
+        attempt.registration("ACTIVE", 1, nonce)
+        receipt = await close_receipt(guard, rpc, nonce)
+        receipt.registration("CLOSED", 1, nonce)
+        with pytest.raises(asyncio.CancelledError if cancel_start else UnavailableError):
+            await asyncio.wait_for(starting, 5)
+        if closing is not None:
+            await asyncio.wait_for(closing, 5)
+        await spin()
+        assert guard.state == "closed" and not rpc.pins and not rpc.inflight
+        assert guard._registration_driver.registration.closure == RegistrationClosure.CLOSED
+        assert not contexts
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+
+@pytest.mark.asyncio
+async def test_prior_registration_failure_is_not_masked_by_close() -> None:
+    guard, backend, rpc = setup()
+    starting = asyncio.create_task(guard.start())
+    attempt = await rpc.take(Operation.REGISTRATION_STATUS)
+    driver = guard._registration_driver
+    assert driver is not None
+    # A driver failure can stop registration before the guard's close runs.
+    driver.begin_close()
+    closing = asyncio.create_task(guard.close())
+    await until(lambda: backend.shutdown_count == 1)
+    attempt.registration("NEVER", 0, None)
+    with pytest.raises(UnavailableError):
+        await asyncio.wait_for(starting, 5)
+    await asyncio.wait_for(closing, 5)
+    assert guard._startup is not None
+    assert isinstance(guard._startup.exception(), UnavailableError)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ambiguous", [False, True])
 async def test_cancel_start_during_register_reconciles_exact_nonce_and_closes(ambiguous: bool) -> None:
     guard, backend, rpc = setup()

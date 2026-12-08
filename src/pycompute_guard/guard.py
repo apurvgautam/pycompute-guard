@@ -80,6 +80,7 @@ class ComputeGuard:
         self._shared_config: SharedConfig | None = None
         self._shared_rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None
         self._registration_driver: _RegistrationDriver | None = None
+        self._registration_close_requested = False
         self._ever_admitted = False
 
     def _configure_shared(self, config: SharedConfig, *,
@@ -291,7 +292,12 @@ class ComputeGuard:
 
                 assert rpc is not None
                 driver = self._registration_driver
-                receipt = await driver.start()
+                try:
+                    receipt = await driver.start()
+                except UnavailableError:
+                    if self._registration_close_requested:
+                        return
+                    raise
                 if self._state == "starting":
                     # The driver has already matched an authenticated fresh
                     # enrollment and positively joined the lifecycle attempt.
@@ -803,6 +809,9 @@ class ComputeGuard:
         # Stop registration readiness before awaiting startup. In particular,
         # startup may be waiting for a driver that will not return ACTIVE.
         if self._registration_driver is not None:
+            if (self._state == "closing"
+                    and not self._registration_driver.registration.closing):
+                self._registration_close_requested = True
             self._registration_driver.begin_close()
         if self._teardown is None:
             assert self._loop is not None

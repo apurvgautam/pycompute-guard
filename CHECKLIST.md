@@ -21,12 +21,12 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 2 — Shared Coordinator |
-| Active slices | P2-02a–o independent private slices passed; exact integrated native/Linux checks, fresh gate review and hosted CI pending; P2-03a pure RR complete |
-| Latest verified commit | e7e890a (private service integration, L-125) |
-| GitHub push status | 970e160 CI 48022972078 12/12 PASS resolves F-066–068; current service/DNS candidate integrated, hosted rerun pending |
+| Active slices | P2-02 COMPLETE (private protocol/service gate); P2-03a pure RR already complete; remaining P2-03b–e ready after acceptance |
+| Latest verified commit | e7e890a runtime, e417bdd exact hosted 12/12 (L-126) |
+| GitHub push status | Exact integrated service/DNS CI 48026569066 12/12 PASS; v0.1.0 release unchanged; verified main gate record included in push |
 | Baseline | c6f33c9 |
 | Latest candidate | Published GitHub v0.1.0, tag f95f5f7 tree 23c9ebb3; exact CI 47795770516 12/12 PASS; raw 69,720 repetitions, local sustained and limited Docker PASS; final public release ID 472169044 with exact verified wheel/sdist; both pip/uv tag installs PASS; PyPI deferred |
-| Next gate | P2-02 registration, authentication and retry-safe permit lifecycle; verified design is prerequisite, runtime evidence pending |
+| Next gate | P2-03b private local claim/dispatch seam and P2-03c independent owner RR/cap integration tests in parallel; no public shared opt-in before safe settlement |
 
 ## Phase 0 — Research and technical design
 
@@ -60,8 +60,8 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
 | P2-01 | D-04 decision recorded. Verify protocol state model, trust boundaries, identity, host budget source, and restart strategy before coding | COMPLETE | D-04 approved; three parallel design slices e14feb5, independent final PASS L-104 after F-062–064 corrections. [State](docs/design/08-coordinator-state.md), [transport](docs/design/08-coordinator-transport.md), [integration](docs/design/08-coordinator-integration.md). Implementation/deployment/performance evidence remains pending |
-| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | IN_REVIEW | a–o private slices independently PASS L-105–125; hosted CI previous integrated 12/12; fresh exact combined integration review and CI pending. Admin FENCE/RECOVER later P2-04; public guard integration P2-03 |
-| P2-03 | Global and project limits, fair scheduling, and bounded queues. Verify saturation, idle capacity reuse, project fairness, and local and global limits applied together | PENDING | — |
+| P2-02 | Registration, identity-bound authentication, and retry-safe permit lifecycle. Verify duplicate registration, duplicate and reordered messages, unauthorized requests, and project isolation | COMPLETE | L-105–126 all private slices and integrated C02/C03/C04/C09 protocol subsets PASS. Exact native 1,018 pass/74 platform skips/66 subtests, Linux isolated 592 pass/4 skips/102 subtests, native/win32 mypy30, hosted CI [48026569066](https://github.com/apurvgautam/pycompute-guard/actions/runs/48026569066) 12/12. Admin recovery P2-04, actual guard proof P2-03, deployment/reference later; no public Shared Mode yet |
+| P2-03 | Global and project limits, fair scheduling, and bounded queues. Verify saturation, idle capacity reuse, project fairness, and local and global limits applied together | IN_PROGRESS | P2-03a pure scheduling independently PASS L-117; owner applied policy in P2-02. Local claim/dispatch and combined C01/C05/C06/C12 bounds pending; P2-03b–e plan below |
 | P2-04 | Outage and reconciliation. Verify process and worker crashes, missing completion, delayed messages, expired permits, dropped connections, and coordinator restarts without premature slot reuse | PENDING | — |
 | P2-05 | Native, Docker Compose, and hybrid examples and coordinator CLI. Verify default exposure, permissions, budgets, and operation without external state infrastructure | PENDING | — |
 | P2-06 | Six-condition shared-server benchmark and reproduction instructions, including fairness, recovery, and coordinator overhead | PENDING | — |
@@ -243,6 +243,7 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-123 | 2026-12-08 P2-02n bounded DNS client | e70a312 / 21f02d936b1c0569a7ee3090eccda53177a34eee | p202_client_attempt_impl (Sol high) | p202_dns_verify (fresh Sol high) | PASS — independently actual isolated Linux 37/37 HTTPX0.28.0 and0.28.1, separate physical resolver thread join/cancel/unconfirmed cleanup and fd baseline probes; native numeric 11/26 Linux skips, strict changed-module native/win32 mypy; no Compose/NSS aggregate deployment claim; 91ed7de. Main combined Linux unit 585 passed,4 skips,102 subtests before service integration |
 | L-124 | 2026-12-08 P2-02o initial service review | 8b5af76 / 760f5bf85275b83810a05b6d1be4f12e7abd93ea | p202_service_impl (Sol high) | p202_service_verify (Sol high) | WITHDRAWN — integration test improved while candidate staged; no acceptance or edits by verifier. Potential stop_acquiring uncertainty F-070 identified; original agent revised before refreeze |
 | L-125 | 2026-12-08 P2-02o revised private service integration | 8b5af76 / 3d99addcab707bfc1b2b44184ad7bc4f585c3d05 | p202_service_impl (Sol high) | p202_service_verify_v2 (fresh Sol high) | PASS — seven actual isolated nonroot Linux TLS/SQLite integration cases including real peer disconnect, spawned process restart, scoped lifecycle, bounded drain, uncertain stop quarantine; independent partial startup close uncertainty preserves lock. Strict mypy native/win32 29 files. Admin FENCE/RECOVER unavailable; no supported deployment/performance claim; e7e890a |
+| L-126 | 2026-12-08 P2-02 combined private gate | e7e890a94c4794d2c0eee70645a2ab5da24b1cdf / e417bdd3f5fcc677e5b8f99a42937c5a1ba89cc1 | Main (integrates accepted slices) | p202_gate_verify (fresh Sol high) | PASS — independent exact archive Linux nonroot CPython3.12.15 HTTPX0.28.1 592+102,4 inapplicable skips, native/win32 strict mypy30; main same combined Linux and full native 1,018+66,74 Linux-only skips; hosted CI 48026569066 12/12 exact runtime+checklist; C02/C03/C04/C09 protocol subsets only, no public mode/deployment/reference claim; P2-02 COMPLETE |
 
 ## Parallel work and Git history
 
@@ -321,6 +322,10 @@ The main chat records each independent slice before dispatch and updates its sta
 | P2-02m durable owner | p202_owner_impl (Sol high) | 68e93b1, work/p202-ledger-owner | _coordinator_owner.py and tests/unit/test_coordinator_owner.py; private owner operations, admin deferred | COMPLETE L-120 | a1c4473 | Included in main push |
 | P2-02n bounded DNS transport | p202_client_attempt_impl (Sol high) | e70a312, work/p202-dns-client | _coordinator_client.py + tests; reviewed DNS design 08 | COMPLETE L-123 (private) | 91ed7de | Included in main push |
 | P2-02o integrated private service | p202_service_impl (Sol high) | 8b5af76, work/p202-integrated-service | _coordinator_service.py and tests/integration/test_coordinator_service.py | COMPLETE L-125 | e7e890a | Included in main push |
+| P2-03b private local claim seam | Planned Sol high + fresh Sol | After P2-02 gate | Single core writer guard.py/_scheduler.py/_trace.py and focused engine/trace/reliability tests; _executor.py only if proof contract needs it; preserve standalone | PENDING | — | — |
+| P2-03c owner policy integration tests | Planned Sol high + fresh Sol | Parallel disjoint from P2-03b | New tests/unit/test_coordinator_owner_policy.py and optional tests/integration/test_coordinator_policy_service.py; G=1/3 projects 120+ opportunities, G=6/S=3,5, fairness/FIFO/idle/bounds actual owner oracle | PENDING | — | — |
+| P2-03d private shared acquisition | Planned Sol high + fresh Sol | After P2-03b with stable interfaces | One core writer _shared_session.py/guard/_scheduler/_trace and fake transport tests; W/A overlap, exact seq/deadlines, fail closed and retain until ack | PENDING | — | — |
+| P2-03e real shared integration | Planned Sol high + fresh Sol | After private admission proof; independent packaging writer only once API stable | Guard lifecycle/SharedConfig export/optional extras and real shared guard tests; minimum safe settlement/shutdown before any public opt-in; full fault recovery P2-04 | PENDING | — | — |
 
 ## New findings and requirements
 

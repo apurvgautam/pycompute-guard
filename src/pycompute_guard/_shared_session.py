@@ -1,0 +1,260 @@
+"""Private shared owner seam (fake RPC only until registration integration).
+
+Transport supplies bounded events, never mutates a guard or a lane history.
+One attempt, one retry/deadline timer and one claim per lane. All methods
+except the injected attempt coroutine run synchronously on the guard loop.
+This slice deliberately has no reopening or registration CLOSE path.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from ._coordinator_protocol import ErrorCode, Operation, ProtocolError, Request, Result
+from ._scheduler import Record, _ClaimPhase, _RetirementProof
+from ._shared_admission import AdmissionMode, claim_wait_ms
+from ._shared_lane import _LaneAttempt, _LaneHistory, _LaneObservation
+from ._shared_registration import RegistrationLifecycle
+from .errors import OverloadedError, QueueTimeoutError
+
+if TYPE_CHECKING:
+    from .guard import ComputeGuard
+
+_Reply = Result | ErrorCode
+_RPC_SECONDS = 2.0
+_RETRY_SECONDS = 0.05
+
+
+class _FakeRpc(Protocol):
+    async def run(self, request: Request, emit: Callable[[_Reply], None]) -> bool:
+        """Emit at most one logical reply; return True only after physical join.
+
+        Missing reply is uncertainty. A false result, exception or cancelled
+        coroutine is not evidence of physical join. No work may remain after
+        a positive return. Transport itself must enforce its resource bounds.
+        """
+        ...
+
+
+@dataclass(eq=False)
+class _Lane:
+    history: _LaneHistory
+    record: Record | None = None
+    attempt: _LaneAttempt | None = None
+    task: asyncio.Task[bool] | None = None
+    timer: asyncio.TimerHandle | None = None
+    deadline: float = 0.0
+    replied: bool = False
+    poisoned: bool = False
+
+
+class _SharedSession:
+    def __init__(self, guard: ComputeGuard, registration: RegistrationLifecycle,
+                 receipt: Result, rpc: _FakeRpc) -> None:
+        identity = registration.identity
+        if (not registration.registration_active or identity is None
+                or receipt.operation != Operation.REGISTER
+                or receipt.fields["status"] != "ACTIVE"
+                or any(receipt.fields[k] != getattr(identity, k) for k in (
+                    "domain_id", "project_id", "slot_id", "generation", "boot_nonce", "lanes"
+                ))):
+            raise ProtocolError()
+        assert guard._loop is not None
+        self.guard = guard
+        self.loop = guard._loop
+        self.rpc = rpc
+        self.lanes = [_Lane(_LaneHistory(receipt, i)) for i in range(1, identity.lanes + 1)]
+        self.claims: dict[Record, _Lane] = {}
+        self.gate = True
+        self.changed = asyncio.Event()
+
+    @property
+    def capacity(self) -> int:
+        return len(self.lanes)
+
+    @property
+    def free(self) -> bool:
+        return self.gate and any(lane.history.available and lane.record is None
+                                 for lane in self.lanes)
+
+    def claim(self, record: Record, mode: AdmissionMode, now: float) -> None:
+        lane = next(lane for lane in self.lanes
+                    if lane.record is None and lane.history.available)
+        wait_ms = claim_wait_ms(record, mode, now=now)
+        lane.history.allocate(wait_ms)
+        lane.record = record
+        self.claims[record] = lane
+        self.guard._reserve(record)
+        self.guard._event("shared_preclaim", record, mode.name, time=now)
+        if lane.history.exhausted:
+            # Never wrap or allow continued acquisitions in an exhausted
+            # generation. Seal even the just allocated sequence.
+            self.stop()
+        self.drive()
+
+    def stop(self) -> None:
+        if self.gate:
+            self.gate = False
+            self.guard._stop_admission(graceful=True)
+        self.changed.set()
+
+    def retire(self, record: Record, proof: _RetirementProof) -> None:
+        lane = self.claims[record]
+        lane.history.record_retirement(proof)
+        record.drop_payload()
+        self.changed.set()
+
+    def drive(self) -> None:
+        """Called by the guard owner after a synchronous state change."""
+        for lane in self.lanes:
+            record = lane.record
+            if record is None or lane.poisoned or lane.attempt is not None or lane.timer is not None:
+                continue
+            row = lane.history.observed
+            proof = lane.history.proof
+            if proof is not None:
+                op = Operation.COMPLETE if row is not None and row.state == "GRANTED" else Operation.CANCEL
+            elif record.phase is _ClaimPhase.PRECLAIM and self.gate:
+                op = Operation.ACQUIRE if row is None else Operation.READ
+            else:
+                continue
+            self._issue(lane, op)
+
+    def _cancel_timer(self, lane: _Lane) -> None:
+        if lane.timer is not None:
+            lane.timer.cancel()
+            lane.timer = None
+
+    def _issue(self, lane: _Lane, op: Operation) -> None:
+        attempt = lane.history.issue(op)
+        lane.attempt = attempt
+        lane.replied = False
+        lane.deadline = self.loop.time() + _RPC_SECONDS
+        lane.timer = self.loop.call_at(lane.deadline, self._expired, lane, attempt)
+        # The task is not a caller child and it never accesses the record.
+        def emit(reply: _Reply) -> None:
+            self.loop.call_soon_threadsafe(self._reply, lane, attempt, reply)
+
+        lane.task = self.loop.create_task(self.rpc.run(attempt.request, emit))
+        lane.task.add_done_callback(lambda task: self._joined(lane, attempt, task))
+        self.guard._event("shared_rpc_send", lane.record, op.name)
+
+    def _expired(self, lane: _Lane, attempt: _LaneAttempt) -> None:
+        if lane.attempt is not attempt:
+            return
+        lane.timer = None
+        if self.loop.time() < lane.deadline:
+            lane.timer = self.loop.call_at(lane.deadline, self._expired, lane, attempt)
+            return
+        if not lane.replied:
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+        # Even after a reply, overdue physical cleanup closes the gate.
+        self.stop()
+        self.guard._advance()
+
+    def _reply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply) -> None:
+        if lane.attempt is not attempt or lane.replied or lane.poisoned:
+            return
+        if self.loop.time() >= lane.deadline:
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+        else:
+            self._apply(lane, attempt, reply)
+
+    def _apply(self, lane: _Lane, attempt: _LaneAttempt, reply: _Reply) -> None:
+        record = lane.record
+        assert record is not None
+        lane.replied = True
+        now = self.loop.time()
+        # Apply the earlier applicable caller deadline before interpreting
+        # any terminal reply or grant. This can permanently disarm the claim.
+        if not record.result.done() and (error := record.expiry(now)) is not None:
+            self.guard._deliver(record, error=error, time=now)
+            self.guard._withdraw(record)
+        # An uncertainty-marked grant is evidence of coordinator restart
+        # or fencing. It cannot establish a fresh admission gate.
+        # First validate the identity/history in apply; force ineligibility.
+        restart = isinstance(reply, Result) and (reply.fields.get("uncertain") is True
+                                                or reply.fields.get("reason") in ("RESTART", "SHUTDOWN"))
+        eligible = (not restart and self.gate and self.guard._state == "ready"
+                    and record.phase is _ClaimPhase.PRECLAIM and not record.result.done())
+        try:
+            observation = lane.history.apply(attempt, reply, eligible=eligible)
+        except ProtocolError:
+            lane.poisoned = True
+            self.stop()
+        else:
+            self.guard._event("shared_rpc_apply", record, observation.name, time=now)
+            status = lane.history.registration_status
+            if status != "ACTIVE":
+                for item in self.lanes:
+                    item.history.note_registration_status(status)
+                self.stop()
+            if observation is _LaneObservation.UNAVAILABLE or restart:
+                self.stop()
+            if observation is _LaneObservation.AUTHORIZED:
+                self.guard._remove_waiting(record, "grant_applied")
+                assert self.guard._authorize_dispatch(record, time=now)
+            elif observation is _LaneObservation.TERMINAL_ACK:
+                row = lane.history.observed
+                assert row is not None
+                if record.retirement is None:
+                    if row.state == "REJECTED":
+                        error = OverloadedError("Compute capacity unavailable")
+                    elif row.state == "EXPIRED":
+                        error = QueueTimeoutError("Compute queue deadline expired")
+                    else:
+                        error = self.guard._unavailable()
+                    self.guard._deliver(record, error=error, time=now)
+                    self.guard._retired(record, _RetirementProof.NOT_SUBMITTED, "remote_terminal")
+        self.guard._advance()
+
+    def _joined(self, lane: _Lane, attempt: _LaneAttempt, task: asyncio.Task[bool]) -> None:
+        if lane.attempt is not attempt or lane.task is not task:
+            return
+        self._cancel_timer(lane)
+        lane.task = None
+        try:
+            joined = task.result() is True
+        except BaseException:
+            joined = False
+        if not lane.replied:
+            self._apply(lane, attempt, ErrorCode.UNAVAILABLE)
+        if not joined:
+            lane.poisoned = True
+            self.stop()
+        if joined and not lane.poisoned:
+            lane.attempt = None
+            if lane.history.finish_attempt(attempt):
+                record = lane.record
+                assert record is not None and record.retirement is not None
+                del self.claims[record]
+                lane.record = None
+                self.guard._release_active(record, "ledger_ack")
+            elif lane.record is not None:
+                # Retry/poll only after physical cleanup and bounded delay.
+                lane.timer = self.loop.call_later(_RETRY_SECONDS, self._retry, lane)
+        self.changed.set()
+        self.guard._advance()
+
+    def _retry(self, lane: _Lane) -> None:
+        lane.timer = None
+        self.drive()
+
+    async def drain(self) -> None:
+        """Keep owned reconciliation alive during backend teardown.
+
+        Reconcile evidence-backed claims and wait for every owned attempt
+        coroutine to finish. Unconfirmed physical cleanup poisons its claim;
+        unproven backend retirement retains its charged grant. Neither can
+        authorize successful shutdown. Registration close is deferred.
+        """
+        self.drive()
+        while any(lane.task is not None or (
+            lane.record is not None and not lane.poisoned and lane.history.proof is not None
+        ) for lane in self.lanes):
+            self.changed.clear()
+            await self.changed.wait()
+        for lane in self.lanes:
+            self._cancel_timer(lane)

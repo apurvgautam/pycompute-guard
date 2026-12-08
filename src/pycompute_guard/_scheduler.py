@@ -27,6 +27,10 @@ class _RetirementProof(Enum):
     GENERATION_TERMINATED = auto()
 
 
+def _discarded_callable() -> None:
+    raise AssertionError("Retired payload cannot be submitted")
+
+
 @dataclass(eq=False)
 class Record:
     fn: Callable[..., Any]
@@ -44,6 +48,7 @@ class Record:
     queue_armed: bool = True
     phase: _ClaimPhase = _ClaimPhase.UNCLAIMED
     retirement: _RetirementProof | None = None
+    result_detached: bool = False
 
     @property
     def armed_queue_deadline(self) -> float | None:
@@ -64,3 +69,16 @@ class Record:
     def deliver(self, value: Any = None, error: Exception | None = None) -> None:
         if not self.result.done():
             self.result.set_result((value, error))
+
+    def drop_payload(self) -> None:
+        self.fn = _discarded_callable
+        self.args = ()
+        self.kwargs = {}
+
+    def detach_result(self) -> None:
+        assert self.result.done()
+        # The original future belongs to the caller; this retains only the
+        # terminal flag, never its user value or exception traceback.
+        self.result = self.result.get_loop().create_future()
+        self.result.set_result((None, None))
+        self.result_detached = True

@@ -11,7 +11,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from threading import Lock
 from types import TracebackType
-from typing import Any, Callable, Literal, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, TypeVar, cast
 
 from ._executor import Executor, LauncherMismatch, Outcome
 from ._scheduler import Record, _ClaimPhase, _RetirementProof
@@ -22,6 +22,11 @@ from .errors import (
     QueueTimeoutError, ResponseTimeoutError, SerializationError, ShutdownError, SubmissionError, UnavailableError, WorkerError,
 )
 from .resources import ResourceReport
+
+if TYPE_CHECKING:
+    from ._coordinator_protocol import Result
+    from ._shared_registration import RegistrationLifecycle
+    from ._shared_session import _FakeRpc, _SharedSession
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -53,6 +58,18 @@ class ComputeGuard:
         self._slots = 0
         self._queue_capacity = 0
         self._trace: _GuardTrace | None = None
+        self._shared: _SharedSession | None = None
+        self._ever_admitted = False
+
+    def _attach_shared_for_test(self, registration: RegistrationLifecycle,
+                                receipt: Result, rpc: _FakeRpc) -> None:
+        """Private integration harness; no public shared construction path."""
+        from ._shared_session import _SharedSession
+
+        self._owner()
+        if self._state != "ready" or self._shared is not None or self._ever_admitted:
+            raise LifecycleError("Shared test attachment requires a fresh ready guard")
+        self._shared = _SharedSession(self, registration, receipt, rpc)
 
     def _event(self, event: str, record: Record | None = None, reason: str | None = None,
                *, key: _TraceKey | None = None, lane_taken_at: float | None = None,
@@ -93,6 +110,10 @@ class ComputeGuard:
                  *, cancelled: bool = False, time: float | None = None) -> None:
         trace_delivery = self._trace is not None and not record.result.done()
         record.deliver(value, error)
+        if self._shared is not None and not record.result_detached:
+            # The requesting coroutine holds its own future reference.
+            # Do not retain caller payload/result in a reconciliation claim.
+            record.detach_result()
         if trace_delivery:
             self._event("deliver", record, "cancelled" if cancelled else self._error_reason(error), time=time)
 
@@ -130,8 +151,11 @@ class ComputeGuard:
 
     def _retired(self, record: Record, proof: _RetirementProof, reason: str) -> None:
         if self._record_retirement(record, proof):
-            # Standalone has no external settlement acknowledgment to await.
-            self._release_active(record, reason)
+            if self._shared is None:
+                self._release_active(record, reason)
+            else:
+                self._remove_waiting(record, "disarmed")
+                self._shared.retire(record, proof)
 
     def _owner(self) -> None:
         if self._loop is not None:
@@ -249,9 +273,42 @@ class ComputeGuard:
                 self._event("reject", reason="unavailable", key=key)
             raise self._unavailable()
         self._advance()
-        if self.state != "ready":
+        if self.state != "ready" or (self._shared is not None and not self._shared.gate):
             self._event("reject", reason="unavailable", key=key)
             raise self._unavailable()
+        if self._shared is not None:
+            from ._shared_admission import AdmissionMode, admission_mode, check_admission
+
+            try:
+                mode = admission_mode(
+                    waiting=len(self._waiting), queue_capacity=self._queue_capacity,
+                    active=len(self._active), slots=self._slots, lanes=self._shared.capacity,
+                    older_unclaimed=any(item.phase is _ClaimPhase.UNCLAIMED for item in self._waiting),
+                    queue_nowait=queue_timeout == 0,
+                )
+            except (OverloadedError, QueueTimeoutError) as rejection:
+                self._event("reject", reason=self._error_reason(rejection), key=key)
+                raise
+            now = loop.time()
+            result: asyncio.Future[tuple[Any, Exception | None]] = loop.create_future()
+            record = Record(fn, args, kwargs, result, deadline(now, queue_timeout),
+                            deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0)
+            check_admission(record, mode, now=now)
+            self._ever_admitted = True
+            if mode is AdmissionMode.WAIT:
+                self._waiting[record] = None
+                self._event("admit_queued", record, time=now)
+            else:
+                self._shared.claim(record, mode, now)
+            self._advance()
+            try:
+                value, error = await asyncio.shield(result)
+            except asyncio.CancelledError:
+                self._abandon(record)
+                raise
+            if error is not None:
+                raise error
+            return cast(R, value)
         immediate = len(self._active) < self._slots and not self._waiting
         if not immediate and len(self._waiting) >= self._queue_capacity:
             self._event("reject", reason="overloaded", key=key)
@@ -266,6 +323,7 @@ class ComputeGuard:
             if self._trace is not None:
                 self._event("reject", record, self._error_reason(expired), time=now)
             raise expired
+        self._ever_admitted = True
         if immediate:
             self._claim(record, immediate=True, time=now)
         else:
@@ -341,6 +399,8 @@ class ComputeGuard:
 
     def _advance(self) -> None:
         if self._state not in ("ready", "closing"):
+            if self._shared is not None:
+                self._shared.drive()
             return
         assert self._loop is not None
         now = self._loop.time()
@@ -349,13 +409,15 @@ class ComputeGuard:
             if error is not None:
                 self._remove_waiting(record, "expiry")
                 self._deliver(record, error=error)
+                self._withdraw(record)
         for record in tuple(self._active):
             if not record.result.done():
                 error = record.expiry(now)
                 if error is not None:
                     self._deliver(record, error=error)
                     self._withdraw(record)
-        while self._state == "ready" and self._waiting and len(self._active) < self._slots:
+        while (self._state == "ready" and self._shared is None
+               and self._waiting and len(self._active) < self._slots):
             record, _ = self._waiting.popitem(last=False)
             reserve_at = self._loop.time()
             error = record.expiry(reserve_at)
@@ -364,7 +426,25 @@ class ComputeGuard:
                 self._deliver(record, error=error)
             else:
                 self._claim(record, time=reserve_at)
-        if self._state == "ready" and self._pending and not self._busy:
+        if self._shared is not None:
+            from ._shared_admission import AdmissionMode
+
+            while (self._state == "ready" and self._shared.free
+                   and len(self._active) < self._slots):
+                older = next((item for item in self._waiting
+                              if item.phase is _ClaimPhase.UNCLAIMED), None)
+                if older is None:
+                    break
+                reserve_at = self._loop.time()
+                error = older.expiry(reserve_at)
+                if error is not None:
+                    self._remove_waiting(older, "expiry")
+                    self._deliver(older, error=error)
+                else:
+                    self._shared.claim(older, AdmissionMode.WAIT, reserve_at)
+            self._shared.drive()
+        if (self._state == "ready" and self._pending and not self._busy
+                and (self._shared is None or self._shared.gate)):
             record, _ = self._pending.popitem(last=False)
             with self._handoff_lock:
                 self._command = record
@@ -392,7 +472,13 @@ class ComputeGuard:
         assert len(self._active) <= self._slots
         assert len(self._waiting) <= self._queue_capacity
         assert self._pending.keys() <= self._active.keys()
-        assert not (self._active.keys() & self._waiting.keys())
+        if self._shared is None:
+            assert not (self._active.keys() & self._waiting.keys())
+        else:
+            assert len(self._active) <= self._shared.capacity
+            assert self._active.keys() == self._shared.claims.keys()
+            assert all(record.phase is _ClaimPhase.PRECLAIM
+                       for record in self._active.keys() & self._waiting.keys())
         times = [t for record in self._waiting for t in (record.armed_queue_deadline, record.response_deadline)
                  if t is not None]
         times += [t for record in self._active if not record.result.done()
@@ -471,6 +557,11 @@ class ComputeGuard:
         if self._dispatching is not record:
             return
         self._dispatching = None
+        if self._shared is not None:
+            # The exact command has concluded: no control path can read its
+            # payload again. Discard references even if acceptance is
+            # uncertain, without changing the charged claim or its proof.
+            record.drop_payload()
         if self._trace is not None:
             self._event("submit_ack", record, reason or self._error_reason(error),
                         lane_taken_at=taken_at, backend_at=backend_at)
@@ -490,7 +581,10 @@ class ComputeGuard:
                 # Launcher validation failed before pool.submit. Preserve
                 # standalone's generation-wide freeze/retirement behavior;
                 # the local no-submit evidence itself is already definitive.
-                self._record_retirement(record, _RetirementProof.NOT_SUBMITTED)
+                if self._shared is None:
+                    self._record_retirement(record, _RetirementProof.NOT_SUBMITTED)
+                else:
+                    self._retired(record, _RetirementProof.NOT_SUBMITTED, "submit_rejected")
                 self._fail()
                 return
             if isinstance(error, UnavailableError):
@@ -570,7 +664,11 @@ class ComputeGuard:
             # Definitive adapter rejection is still no-submit evidence.
             # A peer's late backend result cannot prove generation retirement.
             if proof is _RetirementProof.NOT_SUBMITTED:
-                self._record_retirement(record, proof)
+                if self._shared is None:
+                    self._record_retirement(record, proof)
+                else:
+                    self._retired(record, proof, retirement)
+                    self._shared.drive()
             return
         assert self._loop is not None
         self._retired(record, proof, retirement)
@@ -616,11 +714,17 @@ class ComputeGuard:
         self._state = "failed"
         if newly_failed:
             self._event("state")
+        if self._shared is not None:
+            self._shared.stop()
         self._stop_admission()
         if newly_failed:
             self._mark_uncertain()
+        assert self._loop is not None
         for record in self._active:
-            self._deliver(record, error=self._unavailable())
+            error = record.expiry(self._loop.time()) if self._shared is not None else None
+            self._deliver(record, error=error or self._unavailable())
+        if self._shared is not None:
+            self._shared.drive()
         self._ensure_teardown()
 
     def _ensure_teardown(self) -> None:
@@ -639,6 +743,8 @@ class ComputeGuard:
         if self._state not in ("failed", "closing"):
             self._state = "closing"
             self._event("state")
+        if self._shared is not None:
+            self._shared.stop()
         self._stop_admission(graceful=self._state == "closing")
         self._ensure_teardown()
         if self._state == "closing" and self._slots:
@@ -653,6 +759,7 @@ class ComputeGuard:
                 await asyncio.shield(self._startup)
             except Exception:
                 pass
+        shutdown_failed = False
         try:
             proven = await self._loop.run_in_executor(self._lane, self._executor.shutdown)
             if not proven:
@@ -665,16 +772,39 @@ class ComputeGuard:
                 self._mark_uncertain()
             self._event("shutdown_unproven")
             for record in self._active:
-                self._deliver(record, error=self._unavailable())
-            raise ShutdownError("Compute worker retirement could not be confirmed") from None
+                error = record.expiry(self._loop.time()) if self._shared is not None else None
+                self._deliver(record, error=error or self._unavailable())
+            if self._shared is None:
+                raise ShutdownError("Compute worker retirement could not be confirmed") from None
+            shutdown_failed = True
         finally:
             await asyncio.to_thread(self._lane.shutdown, wait=True)
+        if shutdown_failed:
+            # Continue evidence-backed reconciliation independently of the
+            # failed backend. Uncertain submissions stay charged, with no
+            # fabricated completion or registration close.
+            assert self._shared is not None
+            await self._shared.drain()
+            raise ShutdownError("Compute worker retirement could not be confirmed") from None
         self._event("shutdown_proven")
         for record in tuple(self._active):
-            self._record_retirement(record, _RetirementProof.GENERATION_TERMINATED)
-            self._release_active(record, "generation_retirement")
+            if self._shared is None:
+                self._record_retirement(record, _RetirementProof.GENERATION_TERMINATED)
+                self._release_active(record, "generation_retirement")
+            else:
+                self._retired(record, _RetirementProof.GENERATION_TERMINATED,
+                              "generation_retirement")
+                if not record.result.done():
+                    self._deliver(record, error=record.expiry(self._loop.time()) or self._unavailable())
         self._dispatching = None
         self._cancel_timer()
+        if self._shared is not None:
+            await self._shared.drain()
+            # A drained pool and claimed lanes do not prove registration CLOSE.
+            # The private attachment deliberately cannot report successful close.
+            self._state = "failed"
+            self._event("state")
+            raise ShutdownError("Shared registration closure could not be confirmed")
         self._state = "closed"
         self._event("state")
 

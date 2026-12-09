@@ -28,7 +28,7 @@ _RpcTraceTap = Callable[[str, str | None, float], None]
 class _SharedLaneKey:
     lane: int
     seq: int
-    wait_ms: int
+    wait_ms: int | None
 
 
 @dataclass(frozen=True, slots=True)

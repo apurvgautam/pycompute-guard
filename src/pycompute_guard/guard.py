@@ -375,7 +375,7 @@ class ComputeGuard:
                     identity = driver.registration.identity
                     assert identity is not None
                     rpc.set_lanes(identity.lanes)
-                    self._shared = _SharedSession(self, driver.registration, receipt, rpc)
+                    self._shared = _SharedSession(self, driver.registration, receipt, rpc, driver)
                     self._shared_event("session_attached")
         except BaseException as exc:
             if isinstance(exc, ConfigurationError):

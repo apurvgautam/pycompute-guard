@@ -44,3 +44,81 @@ jobs:
           architecture: x64
       - name: Exercise a unique disposable Compose project
         run: python scripts/shared_deployment_smoke.py compose --machine x86_64
+
+  hybrid:
+    name: Native and container x86-64 (functional only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Only this disposable runner; smoke.py refuses conflicting host routes
+      # and Docker refuses overlapping network allocations. Never change
+      # host routes or firewall rules to make the synthetic bridge work.
+      PCG_HYBRID_SUBNET: 172.29.240.0/28
+      PCG_HYBRID_GATEWAY: 172.29.240.1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Require native x86-64 and local rootful Docker
+        shell: bash
+        run: |
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          test -S /var/run/docker.sock
+          PYTHONPATH=examples/shared_hybrid python -c 'import os; from smoke import preflight; preflight(os.environ["PCG_HYBRID_SUBNET"])'
+          test "$(docker --host unix:///var/run/docker.sock info --format '{{.Architecture}}')" = x86_64
+          python -VV
+          openssl version
+          ip -V
+          ss -V
+      - name: Install the candidate coordinator and record dependencies
+        run: |
+          python -m pip install '.[coordinator]'
+          python -c 'from pathlib import Path; import pycompute_guard; assert not Path(pycompute_guard.__file__).resolve().is_relative_to(Path.cwd())'
+          python -m pip freeze
+      - name: Acquire dependencies and build the fixture image offline
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER
+          d() { docker --host unix:///var/run/docker.sock "$@"; }
+
+          parent="$(mktemp -d "$HOME/.pcg-hybrid-smoke-XXXXXXXX")"
+          chmod 700 "$parent"
+          wheels="$parent/wheels"
+          mkdir -m 700 "$wheels"
+          image="pcg-hybrid:$(python -c 'import uuid; print(uuid.uuid4().hex)')"
+          # The smoke directory must not exist yet.
+          printf 'PCG_HYBRID_DIRECTORY=%s\nPCG_HYBRID_IMAGE=%s\n' "$parent/fixture" "$image" >> "$GITHUB_ENV"
+
+          # Network access is only for normal base image/dependency acquisition.
+          d pull python:3.12-slim
+          test "$(d image inspect python:3.12-slim --format '{{.Os}} {{.Architecture}}')" = 'linux amd64'
+          d image inspect python:3.12-slim --format 'Base {{.Id}} {{.Os}} {{.Architecture}} {{.RepoDigests}}'
+          d run --rm --pull never --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$wheels,dst=/wheelhouse" \
+            python:3.12-slim python -m pip download --no-cache-dir --only-binary=:all: \
+            --dest /wheelhouse 'setuptools>=77' wheel 'httpx>=0.28,<0.29'
+          DOCKER_BUILDKIT=1 d build --pull=false --no-cache --network=none \
+            --build-context "wheelhouse=$wheels" \
+            -f examples/shared_hybrid/Dockerfile -t "$image" .
+          test "$(d image inspect "$image" --format '{{.Os}} {{.Architecture}}')" = 'linux amd64'
+          d image inspect "$image" --format 'Fixture {{.Id}} {{.Os}} {{.Architecture}}'
+      - name: Exercise both directions on a unique private bridge (noncertifying)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          echo 'FUNCTIONAL SMOKE ONLY: not dedicated Linux reference, recovery, performance or containment certification.'
+          python examples/shared_hybrid/smoke.py \
+            --directory "$PCG_HYBRID_DIRECTORY" --image "$PCG_HYBRID_IMAGE" \
+            --subnet "$PCG_HYBRID_SUBNET" --gateway "$PCG_HYBRID_GATEWAY"
+          # smoke.py owns cleanup of its exact container/network IDs. Leave
+          # synthetic protected fixture files in HOME; no artifact upload,
+          # recovery/reset, broad pruning or external state services.

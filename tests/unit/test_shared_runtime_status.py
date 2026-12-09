@@ -141,7 +141,7 @@ async def test_runtime_retry_spacing_is_bounded_and_epoch_requests_do_not_bypass
         await spin()
         timer = driver._timer
         assert timer is not None and driver._attempt is None
-        assert expected <= timer.when() - before <= expected + .05
+        assert before + expected <= timer.when() <= before + expected + .05
         assert driver._retry == min(1.0, expected * 2)
         for _ in range(100):
             driver.request_reconciliation(object(), notify)

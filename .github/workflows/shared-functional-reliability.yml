@@ -1,0 +1,105 @@
+name: Shared functional reliability churn (noncertifying)
+
+# Standard hosted x86-64 runners provide functional reliability evidence only.
+# They are NOT the dedicated Linux reference environment for performance or
+# containment. Intentionally manual: do not start this long soak on push/PR.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  churn:
+    name: Native Linux x86-64 sustained churn (functional only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify candidate and runner
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          git rev-parse HEAD
+          python -c "import platform, sys, sysconfig; print(sys.version, platform.platform(), platform.machine()); assert sys.version_info[:2] == (3, 12); assert platform.python_implementation() == 'CPython'; assert platform.machine() == 'x86_64'; assert not sysconfig.get_config_var('Py_GIL_DISABLED')"
+      - name: Install the candidate and benchmark dependencies
+        run: |
+          python -m pip install '.[dev,fastapi,coordinator]' -r benchmarks/requirements.txt
+          python -m pip freeze
+      - name: Prepare protected fresh output paths
+        id: prepare
+        shell: bash
+        run: |
+          umask 077
+          parent="$(mktemp -d "$HOME/pcg-shared-reliability-XXXXXXXX")"
+          chmod 700 "$parent"
+          # The run directory must not exist; the runner creates its own fixture.
+          printf 'run=%s\npublic=%s\n' "$parent/run" "$parent/public" >> "$GITHUB_OUTPUT"
+      - name: Execute sustained local functional churn (at least 1800 seconds)
+        shell: bash
+        env:
+          RUN_DIRECTORY: ${{ steps.prepare.outputs.run }}
+        run: |
+          umask 077
+          echo 'FUNCTIONAL EVIDENCE ONLY: not dedicated Linux reference performance or containment certification.'
+          # No smoke flag, no duration override, no continue-on-error.
+          python -m benchmarks.shared_reliability --lane churn --output "$RUN_DIRECTORY"
+      - name: Stage explicitly public evidence only
+        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        env:
+          RUN_DIRECTORY: ${{ steps.prepare.outputs.run }}
+          PUBLIC_DIRECTORY: ${{ steps.prepare.outputs.public }}
+        run: |
+          umask 077
+          mkdir -m 700 "$PUBLIC_DIRECTORY"
+          # Preserve available evidence even if the soak failed. Never recurse,
+          # follow symlinks, or collect private fixtures, ledgers, logs or keys.
+          if [[ -L "$RUN_DIRECTORY" || ! -d "$RUN_DIRECTORY" ]]; then
+            echo 'Run output directory missing or unsafe' >&2
+            exit 1
+          fi
+          status=0
+          for name in summary.json plan.json checkpoints.jsonl workers.jsonl resources.jsonl latency.jsonl slot-a-trace.jsonl slot-b-trace.jsonl slot-c-trace.jsonl process-baseline.json cleanup-start.json watchdog.json sha256.json; do
+            source="$RUN_DIRECTORY/$name"
+            if [[ -L "$source" || ! -f "$source" ]]; then
+              echo "Public evidence missing or unsafe: $name" >&2
+              status=1
+            else
+              cp -- "$source" "$PUBLIC_DIRECTORY/$name"
+            fi
+          done
+          exit "$status"
+      - name: Preserve public raw evidence
+        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-functional-churn-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ steps.prepare.outputs.public }}/summary.json
+            ${{ steps.prepare.outputs.public }}/plan.json
+            ${{ steps.prepare.outputs.public }}/checkpoints.jsonl
+            ${{ steps.prepare.outputs.public }}/workers.jsonl
+            ${{ steps.prepare.outputs.public }}/resources.jsonl
+            ${{ steps.prepare.outputs.public }}/latency.jsonl
+            ${{ steps.prepare.outputs.public }}/slot-a-trace.jsonl
+            ${{ steps.prepare.outputs.public }}/slot-b-trace.jsonl
+            ${{ steps.prepare.outputs.public }}/slot-c-trace.jsonl
+            ${{ steps.prepare.outputs.public }}/process-baseline.json
+            ${{ steps.prepare.outputs.public }}/cleanup-start.json
+            ${{ steps.prepare.outputs.public }}/watchdog.json
+            ${{ steps.prepare.outputs.public }}/sha256.json
+          if-no-files-found: error
+          retention-days: 90

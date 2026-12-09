@@ -1,11 +1,40 @@
 # The source distribution includes usage/reference docs and runnable examples.
-# Keep benchmark evidence, internal verification artifacts, and test code in
-# the source checkout; none are needed to build or use the library.
+# Keep benchmark evidence, internal verification artifacts, and repository
+# test suites in the checkout; none are needed to build or use the library.
 include LICENSE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include IMPLEMENTATION_PLAN.md
-include docs/fastapi.md
-include docs/design/*.md
-include examples/*.py
+include docs/fastapi.md docs/shared.md
+include docs/design/01-ecosystem.md
+include docs/design/02-resources.md
+include docs/design/03-execution.md
+include docs/design/04-coordinator.md
+include docs/design/05-api.md
+include docs/design/06-validation-roadmap.md
+include docs/design/07-mvp-release-scope.md
+include docs/design/08-coordinator-dns.md
+include docs/design/08-coordinator-integration.md
+include docs/design/08-coordinator-state.md
+include docs/design/08-coordinator-transport.md
+# Explicit reviewed static example allowlist: no recursive directory globs.
+# Include the hybrid example's offline check because its guide invokes it.
+include examples/standalone.py examples/fastapi_app.py
+include examples/shared_native/README.md
+include examples/shared_native/app.py
+include examples/shared_native/provision.py
+include examples/shared_compose/README.md
+include examples/shared_compose/Dockerfile
+include examples/shared_compose/Dockerfile.dockerignore
+include examples/shared_compose/compose.yaml
+include examples/shared_compose/app.py
+include examples/shared_compose/observe.py
+include examples/shared_compose/provision.py
+include examples/shared_compose/verify_mounts.py
+include examples/shared_hybrid/README.md
+include examples/shared_hybrid/Dockerfile
+include examples/shared_hybrid/Dockerfile.dockerignore
+include examples/shared_hybrid/provision.py
+include examples/shared_hybrid/smoke.py
+include examples/shared_hybrid/test_smoke.py
 prune tests
 prune benchmarks
 global-exclude *.py[cod] .DS_Store

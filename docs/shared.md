@@ -1,0 +1,337 @@
+# Shared admission (unreleased candidate)
+
+The published GitHub-only `v0.1.0` standalone MVP does not contain this
+feature. These instructions describe the matching **development source** and
+its candidate artifacts; version metadata remains `0.1.0` until a separately
+approved release. Do not confuse candidate artifacts with the published files.
+Neither this guide nor successful synthetic examples authorize publication
+or claim that Phase 2's production-scale gates have passed.
+
+## Choose and provision the deployment
+
+This candidate implements one logical budget domain on one Linux host,
+one authoritative coordinator with a durable local SQLite ledger, and
+independent enrolled application processes. All participants must cooperate
+with the protocol and submit only trusted finite synchronous CPU callables
+with trusted pickleable inputs/results. Use ordinary OS/user/container
+isolation for the actual deployment. The coordinator is not a sandbox,
+host quota detector, distributed lock across independent ledger copies,
+or general HTTP rate limiter.
+
+| Walkthrough | Scope and prerequisites |
+| --- | --- |
+| [Native Linux](../examples/shared_native/README.md) | Two separate app processes and a coordinator, non-root on Linux with protected files and loopback TLS. The synthetic same-UID fixture does **not** isolate apps from each other. |
+| [Compose](../examples/shared_compose/README.md) | One coordinator and two apps on a private project-local Linux bridge with separate receiving mounts, non-root UID, no published ports, verified DNS TLS identity. Trusted Docker host, BuildKit, Python 3.11+, OpenSSL and suitable local storage required. |
+| [Hybrid](../examples/shared_hybrid/README.md) | Native Linux coordinator and app plus a Linux container app on the same host with exact gateway-IP TLS identity. Requires an authorized non-root caller on actual native Linux, local rootful Docker without user-namespace remapping, BuildKit, OpenSSL, Python 3.11+, iproute2 and private namespaces. Docker Desktop, remote/rootless Docker, WSL and nonvalidated networking/storage are outside this example. Hosted synthetic live smoke recorded below. |
+
+Use the matching example's fresh-only provisioning instructions to try the
+synthetic walkthrough. Do not reuse fixture credentials or topology for a
+real deployment. Keep fixture data outside the checkout and build context.
+The library services do not require Docker daemon access or privileged
+process control; the Compose/hybrid fixture operators use Docker separately.
+
+For an actual deployment, independently establish exclusive domain ownership,
+storage durability, workload containment, parent resource constraints,
+credential isolation and intended network exposure. Give each restricted
+receiver protected, separately owned copies of just its required files:
+each app receives its slot credential, CA and client config; the
+coordinator receives its server config, slot/admin credential copies and
+TLS certificate/key; only the operator receives a separate admin copy
+and its CA/trust configuration. Keep the signing key away from services.
+Do not transfer credential text in JSON config, environment, CLI args or
+logs. Use explicit canonical absolute paths (not symlinks, dot components,
+or unsafe temporary directories). App/service private files must be regular
+files owned by the effective receiving UID, modes 0400/0600, with path
+ancestors owned by root or that UID and not group/other-writable. Public
+certificates can have ordinary read modes; use separately owned receiver
+copies. Do not modify or replace checked configuration, credential or
+state files during use. Plan expiry/rotation and checked restarts separately.
+
+Configure all three HTTPS origins with the same host (canonical IPv4 or
+DNS name) and distinct explicit ports; the trust CA and certificate's
+identity must match the intended peer. Use private listener exposure and
+exact configured authorities; no insecure TLS fallback, proxy or automatic
+discovery. See the [transport contract](design/08-coordinator-transport.md)
+for the protected configuration schema and wire boundaries. Host isolation,
+DNS, storage and TLS identity still require separate operator verification.
+
+## Install and opt in
+
+From a matching checkout or unpacked candidate sdist with Python 3.11+:
+
+```sh
+# Enrolled application environment
+python -m pip install '.[shared]'
+# Alternatively, in a coordinator or operator environment
+python -m pip install '.[coordinator]'
+```
+
+The base package remains free of third-party runtime dependencies.
+`shared` installs HTTPX (>=0.28,<0.29); `coordinator` installs h11
+(>=0.16,<0.17) and HTTPX (>=0.28,<0.29). The latter supports the service
+and remote diagnostic/maintenance CLI. The FastAPI adapter is a separate
+extra; installing an extra does not itself enable coordination. All shared
+runtime paths are Linux-only. Ordinary standalone use continues to select
+`ComputeGuard()` or `ComputeGuard(GuardConfig(...))`.
+
+The public configuration is immutable and keyword-only, with eight
+required fields and no implicit endpoint, credential or enrollment.
+For instance, from a **pre-provisioned** synthetic slot's own config file:
+
+```python
+import json
+import asyncio
+from pathlib import Path
+
+from pycompute_guard import ComputeGuard, GuardConfig, SharedConfig
+
+def compute(n: int) -> int:
+    return sum(i * i for i in range(n))
+
+async def main():
+    # This protected JSON must be issued to this app by its operator.
+    # Fields: acquire_url, observe_url, settlement_url, domain_id,
+    # project_id, slot_id, ca_file, credential_file.
+    shared = SharedConfig(**json.loads(
+        Path("/enrollment/shared.json").read_text(encoding="ascii")
+    ))
+    local = GuardConfig(max_workers=1, max_queue=1,
+                        queue_timeout=25, response_timeout=45)
+    async with ComputeGuard(local, shared=shared) as guard:
+        print(await guard.run(compute, 50000))
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Use the path supplied for your receiving environment; `/enrollment` is
+the sample container convention, not a default. `domain_id` is the
+operator-provisioned 32 lowercase hexadecimal characters; `project_id`
+and `slot_id` identify the enrolled project and slot, not arbitrary labels
+or process IDs. `ca_file` and `credential_file` are distinct absolute
+protected file paths, not certificate or token contents. Start only one
+live incarnation of each slot; do not reuse its enrollment for independent
+processes, overlapping restarts or scaled server workers. Official
+multi-server-worker support belongs to a later phase.
+
+## Logical budgets, not OS controls
+
+The coordinator limits charged grants, including uncertain grants, by an
+explicit global limit `G`, individual project caps, and fixed registered
+lanes. It bounds waiting demand by separate global, project and slot
+queue limits. Eligible projects get round-robin opportunities, with FIFO
+waiting within each project. No guaranteed CPU time share, weighted
+fairness, priority, or deadline for gaining a grant follows from this rule.
+The coordinator cannot infer G from its own cgroup, client worker counts,
+or local resource discovery. Choose it only after reviewing the common
+parent CPU/memory limits, unrelated processes, native threads, worker
+startup and coordinator/application overhead.
+
+Local worker/queue capacity is independently selected and revalidated as
+in standalone mode, and execution needs both a local slot and a matching
+global grant. Remote waits and preclaims remain accounted for locally;
+a no-wait acquisition does not join a remote queue. The remote wait
+duration is bounded at 30 seconds per acquisition, even for a longer or
+unset local queue timeout. A received but unapplied grant does not satisfy
+a local queue deadline. Rejection, deadline and cancellation exceptions
+describe the caller outcome, not backend retirement. A response timeout
+can leave a running callable and permit outstanding. There is no
+guaranteed hard cancellation, execution duration or shutdown bound.
+Bound input sizes and producers independently, and enforce actual CPU,
+memory, process and thread limits via the OS/controllers.
+
+Unknown transport outcomes and coordinator restart do not free charged
+grants. A healthy surviving client reconciles matching authoritative
+registration/lane state before reopening admissions; queued work canceled
+at restart is not automatically resubmitted. A wrong domain, conflicting
+incarnation or unverified ledger is not an invitation to register anew or
+run standalone. Outage can yield `UnavailableError` even while the guard's
+lifecycle state is `ready`. Configure callers to handle failure without
+unbounded retries or assuming non-idempotent work never ran.
+
+## Coordinator lifecycle and diagnostics
+
+For a genuinely new or independently approved empty state only, after
+verifying no other owner or old workload can act in that domain, the
+operator explicitly runs:
+
+```sh
+pycompute-guard coordinator bootstrap --config "$SERVER_CONFIG"
+pycompute-guard coordinator serve --config "$SERVER_CONFIG"
+```
+
+The config path must be protected and absolute. The coordinator requires
+a protected, trusted host-local durable filesystem; plan exclusive state
+storage (at least 256 MiB for maximum configured state, plus separate
+bounded logs/backups), trustworthy SQLite locking/sync semantics, and
+one owner. Bootstrap is offline, refuses pre-existing state, does not
+prove containment and is not a reset. Serve opens existing state only;
+a startup message does not prove readiness. Verify authenticated status
+before starting workloads.
+
+The CLI accepts explicit options, no implicit credentials. Use the
+`coordinator` extra in the operator environment. The shell variables
+below denote the operator's provisioned **paths, domain and origins**,
+not secret contents. All remote commands accept `--json` for a schema
+version 1 envelope; use command exit status and envelope status together.
+For read-only inspection:
+
+```sh
+pycompute-guard coordinator status --observe-url "$OBSERVE_URL" \
+  --domain-id "$DOMAIN_ID" --ca-file "$CA_FILE" \
+  --credential-file "$ADMIN_CREDENTIAL_FILE" --json
+pycompute-guard coordinator projects --observe-url "$OBSERVE_URL" \
+  --domain-id "$DOMAIN_ID" --ca-file "$CA_FILE" \
+  --credential-file "$ADMIN_CREDENTIAL_FILE" --json
+```
+
+With a slot credential, status is restricted to that slot; with an admin
+credential, status defaults to aggregate or targets a particular slot
+using `--slot-id ID`. Projects requires admin. Use status
+`--after-lane N --limit N` or projects `--after N --limit N` to read
+additional pages using `result.next_after` until null (limit at most 8).
+Counts are committed snapshots over the selected scope, not continuous
+proof or an entitlement to dispatch. `active` includes `uncertain`;
+do not add them as independent charges. Never equate ready status,
+zero counts or a successful response with independent containment proof.
+
+For orderly shutdown, stop producing work, drain each guard and verify
+its registration closed and the domain drained, then stop the coordinator
+foreground process (SIGINT/SIGTERM). Keep ledger and credentials, and
+restart with the same `serve` command, never bootstrap again. A coordinator
+stop cancels queues and persists residual charges, not worker retirement.
+App close can wait indefinitely for backend retirement or reconciliation;
+timing out a close wait never certifies clean shutdown. If normal drain
+fails, retain state and follow the operator recovery requirements below.
+
+## Operator-only recovery — not an automatic failover path
+
+The ledger retains capacity for unresolved work. The library never infers death, forcibly terminates user work to release
+permits, auto-fences or automatically recovers grants. Example harness
+cleanup is best effort for their own synthetic fixture only, not recovery
+or containment evidence. An authorized operator must establish
+independent containment for the entire affected slot generation (including
+all descendants and possible escaped work) **and** its exact current
+charged set. Only use targeted recovery with the authoritative validated
+healthy ledger. If work cannot be excluded, keep charges indefinitely.
+
+1. Identify the exact budget domain, slot and current generation using
+   authenticated committed status. Restrict new workload entry and
+   independently identify the affected dedicated workload containment.
+   Fence the exact generation using the admin credential at the settlement
+   origin (fields below are operator-verified, not values to guess):
+
+   ```sh
+   pycompute-guard coordinator fence --settlement-url "$SETTLEMENT_URL" \
+     --domain-id "$DOMAIN_ID" --ca-file "$CA_FILE" \
+     --credential-file "$ADMIN_CREDENTIAL_FILE" \
+     --slot-id "$SLOT_ID" --generation "$GENERATION" --json
+   ```
+
+   Fencing is READY-only; it cancels that generation's queued requests and
+   blocks further grants/registration, but marks all remaining grants
+   uncertain and retains every charge. It is not termination proof.
+2. Independently ensure the old incarnation cannot resume or enter again;
+   stop and verify the entire affected containment, including descendants.
+   For example, a dedicated Linux cgroup v2 verified recursively
+   unpopulated after access/resume has been prevented can be part of
+   independently established proof, if no escape is possible. A one-time
+   PID lookup, vanished parent, missing heartbeat, elapsed time, closed
+   socket, removed container or stopped coordinator is insufficient.
+   Retain durable independent evidence; if proof is incomplete, do not
+   request recovery, even if there appear to be zero grants.
+3. After that proof, obtain the fenced generation's status and inspect
+   **all** lane pages. Require matching domain/slot/generation and
+   `registration_status: FENCED`. Collect every `GRANTED` lane's
+   exact `lane` and `seq`, including uncertain grants. Reconcile page
+   observations to the same current scope; snapshots are not an atomic
+   multisnapshot transaction. Do not proceed on missing/conflicting
+   evidence or a changing/unknown charged set. Prepare a protected regular
+   request file (mode 0400/0600, owned by the operator) with precisely
+   `slot_id`, `generation`, `charged` (array of unique lane/seq objects
+   in increasing lane order, at most 64), and `evidence_ref` (1–128
+   ASCII letters/digits or underscore, hyphen, dot, colon). The domain is
+   supplied separately on the CLI. For clarity, this is an **illustrative
+   shape only**, not an authorized request:
+
+   ```json
+   {
+     "slot_id": "example-slot",
+     "generation": 1,
+     "charged": [{"lane": 1, "seq": 1}],
+     "evidence_ref": "external-record.example"
+   }
+   ```
+
+   An empty charged array requires the same independent containment proof.
+   The reference points to the operator's retained external evidence;
+   recording a string does not produce or verify the evidence.
+4. Only after independent authorization and proof for that exact scope,
+   request exact-match recovery with the admin credential:
+
+   ```sh
+   pycompute-guard coordinator recover --settlement-url "$SETTLEMENT_URL" \
+     --domain-id "$DOMAIN_ID" --ca-file "$CA_FILE" \
+     --credential-file "$ADMIN_CREDENTIAL_FILE" \
+     --request-file "$VERIFIED_REQUEST_FILE" --json
+   ```
+
+   On the READY validated ledger, recover compares the entire charged set
+   within the transaction. Only an exact match settles those grants and
+   closes that generation, recording a bounded evidence reference,
+   operator identity and recovery outcome. Eligible waiting work elsewhere
+   may receive grants immediately. A mismatch does not release any
+   charges; reread and independently reverify rather than edit the request
+   merely to force it to match. On an unknown reply, inspect current
+   status; only identical replay by the same admin of a recorded recovery
+   for the still-current CLOSED generation is idempotent. Never target a
+   newer generation using stale evidence. Start a fresh incarnation only
+   if explicitly permitted by enrollment and verified close/containment.
+
+If the ledger is missing, corrupt, suspect of rollback, or ownership/
+identity cannot be reconciled, targeted recovery is unsafe. Remain
+unavailable. Independently fence/contain all participants and coordinator
+copies, prevent old resumes and prove no prior work can execute anywhere
+in the domain, quarantine old state, then use a separately authorized
+fresh domain identity, new credentials and repinned clients. Do not
+delete, edit, copy over or reconstruct uncertain state from snapshots or
+restart under a fresh enrollment to bypass existing charges. These are
+operator responsibilities; the coordinator does not discover processes,
+kill workers, use Docker sockets or prove containment. See the
+[state and recovery contract](design/08-coordinator-state.md#8-operator-recovery-and-graceful-stop).
+
+## Evidence and remaining gates
+
+The published standalone v0.1.0 has its own narrow
+[MVP support scope](design/07-mvp-release-scope.md). It is not evidence of
+shared admission. Candidate observations separately include:
+
+- Independently run native Linux example in isolated non-root Linux ARM64,
+  installed wheel, HTTPX 0.28.0 and 0.28.1: two independent processes with
+  spawned workers, G=1 contention/non-overlap, scoped diagnostics and
+  durable reopen. Same trusted UID, not production account isolation
+  (checklist L-167).
+- Independently run Compose smoke in Docker Desktop Linux ARM64:
+  verified private bridge, mounts, non-root services, DNS TLS identity,
+  G=1 contention snapshots, two results per app, drain and reopen (L-168).
+  This does not establish native Linux storage durability.
+- [Hosted Linux x86-64 functional smoke, run 48258609291](https://github.com/apurvgautam/pycompute-guard/actions/runs/48258609291)
+  at source `002c63e`: native example and Compose/engine contention,
+  drain/reopen passed on a four-logical-CPU runner. This is a functional
+  smoke, not the dedicated reference host or production containment proof.
+- [Hosted deployment workflow, run 48259521636](https://github.com/apurvgautam/pycompute-guard/actions/runs/48259521636)
+  at source `2e08928`: all three synthetic functional jobs passed,
+  including the [native/container x86-64 hybrid job](https://github.com/apurvgautam/pycompute-guard/actions/runs/48259521636/job/148149556577).
+  The hybrid fixture requires contention and drain in both directions.
+  This is a live finite smoke, not the full C10 deployment/recovery matrix,
+  native storage durability or independent containment proof.
+
+No general Docker, cgroup v1/v2 resource applicability, bare-host
+containment, arbitrary rollback detection, power-loss durability or
+multi-host/multi-server-worker certification follows from these observations.
+The deferred original Phase 1 reference and required Phase 2 deployment,
+contention, security, reconciliation and six-condition benchmark gates
+remain prerequisites to release acceptance. See the
+[validation roadmap](design/06-validation-roadmap.md) for the unchanged
+quantitative protocol. There is no measured reference throughput,
+latency, fairness, recovery-duration or overhead claim here.

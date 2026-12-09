@@ -2,9 +2,13 @@
 
 ## Release status
 
-No public release or supported security-maintenance version exists yet;
-`0.1.0.dev0` is development software. Do not depend on it as a security
-boundary or an application-level sandbox.
+The standalone MVP `v0.1.0` is publicly available as a
+[GitHub-only release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
+PyPI publication is deferred. No security-maintenance SLA is promised.
+The development checkout also contains unreleased Linux shared admission;
+it is not part of that published release and is not certified for production.
+Do not depend on either mode as a security boundary or an application-level
+sandbox.
 
 ## Reporting security issues
 
@@ -37,6 +41,41 @@ tokens, keys or third-party secrets. No response-time SLA is promised.
 - Inspection reads local resource information; review diagnostic output
   before sharing it outside the application environment.
 
+## Unreleased shared-admission trust boundary
+
+- A deployment is one explicitly provisioned budget domain on one trusted
+  Linux host, with one authoritative coordinator and a protected local
+  durable ledger. Shared admission is for cooperating apps, not mutually
+  hostile tenants. The coordinator trusts conforming client retirement
+  attestations; authentication does not establish physical containment.
+  Configure separate OS service identities or independently verified container
+  isolation for the receivers; the same-UID native example is synthetic only.
+- Provision each slot's distinct bearer credential and the independent admin
+  credential through protected out-of-band channels. Keep only the slot's
+  credential and CA/config in its app; keep other slots' credentials,
+  operator credentials, TLS private keys and ledger out of app mounts.
+  Keep the CA signing key away from services. Use protected regular files
+  under trusted non-writable ancestors, verified TLS with exact configured
+  origins, private network exposure, and planned expiry/rotation.
+  Do not weaken checks or log/share enrollment, private keys, credentials,
+  or raw state.
+- Global and per-project limits count grants, including uncertain grants;
+  local workers and queues have separate bounds. OS/controller limits and
+  independent containment must account for all work, native threads, memory,
+  worker startup, other processes and coordinator overhead. There is no
+  automatic standalone fallback when shared admission is unavailable.
+- Only an authorized admin may fence an exact current slot generation and
+  request recovery; fencing does not terminate work or release grants.
+  Recovery requires separately established containment and an exact match
+  of the entire charged lane/sequence set. A vanished parent, disconnected
+  socket, expired timeout, zero counter, or removed container is not proof
+  of containment. Keep uncertain charges, preserve ledger and independent
+  evidence, and remain unavailable if proof or ledger authority is unclear.
+  Never reset, edit, delete, or re-bootstrap uncertain state to resume work.
+  See the [shared operator guide](docs/shared.md).
+
 The library does not require Docker daemon access or elevated privileges.
+The disposable Compose/hybrid example harnesses require an authorized Docker
+operator separately; coordinator and application services do not control it.
 See the [execution design](docs/design/03-execution.md) and
 [FastAPI guide](docs/fastapi.md) for operational constraints.

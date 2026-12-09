@@ -4,6 +4,34 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
+## Unreleased — shared admission candidate
+
+- Explicit Linux-only shared configuration for independent enrolled application
+  processes, with operator-selected global permit budget, per-project caps,
+  bounded lanes/queues and round-robin opportunities among eligible projects.
+  Local budgets and standalone defaults are unchanged.
+- Optional `shared` (HTTPX) and `coordinator` (h11 and HTTPX) extras; no
+  transport dependency in the base package. Authenticated, CA-verified HTTPS
+  with separate acquisition, observation and settlement origins.
+- Durable single-coordinator SQLite ledger, explicit bootstrap/serve and
+  scoped status/projects/fence/recover commands. Ambiguous grants stay charged;
+  loss of connectivity does not enable standalone work or automatic
+  replacement registration. Recovery requires independently verified
+  containment of the exact affected generation and charged set.
+- Synthetic native Linux, Compose and hybrid examples and an
+  [operator guide](docs/shared.md), included as reviewed static files in
+  source distributions (not wheels).
+
+**Candidate limitations:** shared mode coordinates only conforming enrolled
+work; it neither enforces hard OS resource limits nor guarantees hard
+cancellation or bounded shutdown. No automatic force/recovery, multi-host
+coordination, adaptive policies, or official multi-server-worker support.
+Functional examples have scoped native Linux, Compose and hosted hybrid
+smoke evidence; full deployment and production-scale reference certification/
+performance gates are still pending (see the operator guide). No release or version change is
+approved by these notes; the published standalone MVP support boundaries below
+are unchanged.
+
 ## 0.1.0 standalone MVP — GitHub release
 
 - Framework-independent asyncio guard with a spawn-based process pool,

@@ -2,10 +2,12 @@
 
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
-inspection CLI are implemented, along with an optional FastAPI adapter. This is
-published as a [GitHub-only `0.1.0` release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0).
+inspection CLI are implemented, along with an optional FastAPI adapter. The
+standalone MVP is published as a [GitHub-only `0.1.0` release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0).
 PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
-for the exact candidate and release status.
+for the exact candidate and release status. The current development source
+also contains **unreleased, opt-in Linux shared admission**; it is not part of
+the published release. No new version or publication is approved here.
 
 ## Installation
 
@@ -74,6 +76,35 @@ Each server worker creates its own guard and budget. See the
 [FastAPI guide](docs/fastapi.md) for lifecycle setup, request handling and the
 example endpoints.
 
+## Shared admission — unreleased development source
+
+The published `v0.1.0` tag does **not** implement shared admission. From a
+matching development checkout or its candidate source distribution, use the
+`shared` extra for an enrolled Linux app and the `coordinator` extra for
+the Linux service and administrative CLI:
+
+```sh
+python -m pip install '.[shared]'
+# Alternatively, in the coordinator/operator environment:
+python -m pip install '.[coordinator]'
+```
+
+Shared mode is explicit: pass an enrolled `SharedConfig` to
+`ComputeGuard(GuardConfig(...), shared=shared_config)`. The local resource
+budget remains independently validated; the coordinator's global budget is
+an explicit operator choice. No coordinator is started automatically, and
+an unavailable coordinator does not turn shared requests into standalone
+work. A shared permit is a logical count, not a CPU reservation or memory
+limit. A timeout, process exit, or restart is not proof of task retirement.
+
+See the [shared-admission and operator guide](docs/shared.md) for the exact API,
+authenticated CLI, trust boundaries, and recovery requirements. Synthetic
+walkthroughs are provided for [two native Linux apps](examples/shared_native/README.md),
+[two Compose apps](examples/shared_compose/README.md), and
+[native/container hybrid](examples/shared_hybrid/README.md).
+These are candidate examples, not production support or certification.
+The guide records the exact evidence scope and remaining gates.
+
 ## Resource inspection
 
 ```sh
@@ -102,9 +133,11 @@ python -m build
 ```
 
 The base distribution has no third-party runtime dependencies. The `fastapi`
-extra installs the adapter dependency. Packaging tests
+extra installs the adapter dependency. The unreleased `shared` and
+`coordinator` extras install optional HTTPS transport dependencies; standalone
+usage still needs neither. Packaging tests
 build and install a wheel in clean environments outside the source tree; build
-and extra installation may require network access. The exact candidate passed ordinary CI
+and extra installation may require network access. The exact published `v0.1.0` candidate passed ordinary CI
 on standard-GIL CPython 3.11–3.14 on native Linux
 x86-64, macOS arm64 and Windows x86-64. Docker Desktop Linux aarch64 cgroup v2 has only partial live
 evidence for conservative fallback, worker invocation and cleanup; finite

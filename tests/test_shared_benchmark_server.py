@@ -230,6 +230,10 @@ def _exercise_http(args):
         ]
 
 
+# The external CLI fixture needs a targeted, graceful interrupt so that
+# lifespan shutdown and finalized evidence can be asserted. Windows Popen
+# does not support SIGINT; terminate() would bypass that contract.
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX subprocess SIGINT for graceful evidence finalization")
 @pytest.mark.parametrize("mode", (1, 2, 3, 4))
 def test_finite_local_http_direct_and_standalone(tmp_path, mode):
     _exercise_http(_args(tmp_path, mode, policy_off=mode == 4))

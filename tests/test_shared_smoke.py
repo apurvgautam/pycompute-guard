@@ -24,7 +24,7 @@ def test_hash_excludes_all_private_provisioning_and_ledger_bytes(tmp_path):
     secret.write_text("never hash this")
     smoke._hash_public_evidence(tmp_path)
     assert json.loads((tmp_path / "sha256.json").read_text()) == {
-        "mode-5/project-a/server.jsonl": hashlib.sha256(raw.read_bytes()).hexdigest()
+        str(Path("mode-5") / "project-a" / "server.jsonl"): hashlib.sha256(raw.read_bytes()).hexdigest()
     }
 
 

@@ -40,8 +40,17 @@ def test_host_engine_checks(bad):
         check_engine({**info, **bad}, "test")
 
 
-def test_hybrid_override_only_loopback_and_unenrolled_holder(tmp_path):
-    smoke = HybridSmoke(tmp_path)
+@pytest.fixture
+def smoke(tmp_path, monkeypatch):
+    # Static checks need a receiving identity to construct the Compose model,
+    # not a POSIX host. Keep the real identity wherever it is available.
+    for name in ("geteuid", "getegid"):
+        if not hasattr(os, name):
+            monkeypatch.setattr(os, name, lambda: 1000, raising=False)
+    return HybridSmoke(tmp_path)
+
+
+def test_hybrid_override_only_loopback_and_unenrolled_holder(smoke):
     model = json.loads(smoke.override.read_text())
     assert model["networks"] == {"budget": {"internal": False}}
     overrides = model["services"]
@@ -160,8 +169,7 @@ def test_actual_membership_exact_and_owned(private_bridge):
         check_membership(value, "unowned", private_bridge)
 
 
-def test_native_final_log_flush_race(tmp_path):
-    smoke = HybridSmoke(tmp_path)
+def test_native_final_log_flush_race(smoke):
     smoke.native_log.write_text('{"phase":"first","role":"native"}\n{"phase":')
     final = {"phase": "second", "role": "native"}
     def exit_after_flush():
@@ -175,8 +183,7 @@ def test_native_final_log_flush_race(tmp_path):
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_signal_runs_cleanup_and_retains_fixture(tmp_path, sig):
-    smoke = HybridSmoke(tmp_path)
-    smoke.cleanup = Mock()
+    smoke = Mock()
     previous = signal.getsignal(sig)
     with pytest.raises(SystemExit) as exc:
         with cleanup_on_signal(smoke, tmp_path):
@@ -199,7 +206,8 @@ def test_container_source_loads_real_helpers_without_running():
         Observe("native", "192.0.2.1")
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="fresh fixture must be receiver-owned non-root")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="fresh fixture requires POSIX non-root receiving identity")
 def test_provision_actual_dual_sans_authorities_and_separate_receivers(tmp_path):
     root = tmp_path.resolve() / "fresh"
     provision(root)

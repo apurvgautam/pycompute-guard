@@ -1,4 +1,4 @@
-"""Read-only command-line resource diagnostics."""
+"""Standalone resource diagnostics and explicit coordinator commands."""
 from __future__ import annotations
 
 import argparse
@@ -38,8 +38,60 @@ class _Once(argparse.Action):
         setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
+def _coordinator_options(parent: argparse.ArgumentParser) -> None:
+    commands = parent.add_subparsers(dest="coordinator_command", required=True)
+    bootstrap_note = (
+        "Offline bootstrap of new or approved empty state. The operator must separately "
+        "verify exclusive clean containment of the budget domain before bootstrap; "
+        "this command does not verify process death."
+    )
+    recovery_note = (
+        "Admin-only exact-match recovery. The operator must externally verify the exact "
+        "containment scope and charged set before supplying the request file. "
+        "This command does not discover processes or prove containment."
+    )
+    for name, description in (
+        ("bootstrap", bootstrap_note),
+        ("serve", "Run an existing coordinator in the foreground with controlled shutdown."),
+    ):
+        local = commands.add_parser(name, allow_abbrev=False, help=description, description=description)
+        local.add_argument("--config", action=_Once, default=argparse.SUPPRESS,
+                           required=True, metavar="FILE", help="Explicit protected configuration file.")
+    for name, description in (
+        ("status", "Read one authenticated committed snapshot; self for slots, aggregate for admin by default."),
+        ("projects", "Read one admin-only page of project summaries."),
+        ("fence", "Admin-only fence of one slot generation; does not release charges."),
+        ("recover", recovery_note),
+    ):
+        remote = commands.add_parser(name, allow_abbrev=False, help=description, description=description)
+        origin_flag = "--observe-url" if name in ("status", "projects") else "--settlement-url"
+        for flag, metavar in ((origin_flag, "URL"), ("--domain-id", "ID"),
+                               ("--ca-file", "FILE"), ("--credential-file", "FILE")):
+            remote.add_argument(flag, action=_Once, default=argparse.SUPPRESS,
+                                required=True, metavar=metavar)
+        remote.add_argument("--json", action=_Once, nargs=0, default=argparse.SUPPRESS,
+                            help="Emit schema version 1 JSON.")
+        if name in ("status", "fence"):
+            remote.add_argument("--slot-id", action=_Once, default=argparse.SUPPRESS,
+                                required=name == "fence", metavar="ID")
+        if name in ("status", "projects"):
+            remote.add_argument("--after-lane" if name == "status" else "--after",
+                                action=_Once, default=argparse.SUPPRESS,
+                                metavar="N", help="Page cursor (default: 0).")
+            remote.add_argument("--limit", action=_Once, default=argparse.SUPPRESS,
+                                metavar="N", help="Page size (default: 8; maximum: 8).")
+        elif name == "fence":
+            remote.add_argument("--generation", action=_Once, default=argparse.SUPPRESS,
+                                required=True, metavar="N")
+        else:
+            remote.add_argument("--request-file", action=_Once, default=argparse.SUPPRESS,
+                                required=True, metavar="FILE",
+                                help="Protected, externally verified exact-scope recovery request.")
+
+
 def _parser(tool_version: str) -> argparse.ArgumentParser:
-    parser = _Parser(prog=_PROG, allow_abbrev=False, description="Read-only CPU and memory resource diagnostics.")
+    parser = _Parser(prog=_PROG, allow_abbrev=False,
+                     description="Read-only CPU and memory resource diagnostics and explicit coordinator commands.")
     parser.add_argument("--version", action="version", version=f"{_PROG} {tool_version}")
     sub = parser.add_subparsers(dest="command", required=True)
     inspect = sub.add_parser("inspect", allow_abbrev=False, help="Inspect current execution context.")
@@ -48,6 +100,9 @@ def _parser(tool_version: str) -> argparse.ArgumentParser:
     for name in ("max-workers", "max-queue", "queue-timeout", "response-timeout"):
         inspect.add_argument(f"--{name}", action=_Once, default=argparse.SUPPRESS,
                              metavar="N" if name.startswith("max") else "SECONDS|none")
+    coordinator = sub.add_parser("coordinator", allow_abbrev=False,
+                                 help="Explicit coordinator service, diagnostics and maintenance.")
+    _coordinator_options(coordinator)
     return parser
 
 
@@ -154,6 +209,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run one command, returning its process exit status."""
     tool_version = version(_PROG)
     args = _parser(tool_version).parse_args(argv)
+    if args.command == "coordinator":
+        if args.coordinator_command in ("bootstrap", "serve"):
+            from ._coordinator_cli_local import run_local
+
+            return run_local(args.coordinator_command, args.config)
+        from ._coordinator_cli_remote import run_remote
+
+        return run_remote(args)
     machine = getattr(args, "json", False)
     report = None
     error = None

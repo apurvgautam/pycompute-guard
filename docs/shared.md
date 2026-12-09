@@ -1,18 +1,21 @@
-# Shared admission (unreleased candidate)
+# Shared admission (unpublished 0.2.0 functional-release candidate)
 
 The published GitHub-only `v0.1.0` standalone MVP does not contain this
-feature. These instructions describe the matching **development source** and
-its candidate artifacts; version metadata remains `0.1.0` until a separately
-approved release. Do not confuse candidate artifacts with the published files.
-Neither this guide nor successful synthetic examples authorize publication
-or claim that Phase 2's production-scale gates have passed.
+feature. These instructions describe the matching **0.2.0 candidate source**
+and its candidate artifacts, not a published tag or release. A tag and
+publication require separate D-08 approval of the exact verified source
+and artifacts; PyPI remains deferred. The narrow functional-release scope
+does not establish that Phase 2's production-scale gates have passed. See
+`docs/design/09-shared-functional-release-scope.md` in the source checkout
+for the functional gate and deferred certification requirements.
 
 ## Choose and provision the deployment
 
 This candidate implements one logical budget domain on one Linux host,
 one authoritative coordinator with a durable local SQLite ledger, and
-independent enrolled application processes. All participants must cooperate
-with the protocol and submit only trusted finite synchronous CPU callables
+independent enrolled application processes (one application process per slot).
+The functional scope is limited to the native Linux, Compose and hybrid
+topologies below. All participants must cooperate with the protocol and submit only trusted finite synchronous CPU callables
 with trusted pickleable inputs/results. Use ordinary OS/user/container
 isolation for the actual deployment. The coordinator is not a sandbox,
 host quota detector, distributed lock across independent ledger copies,
@@ -329,9 +332,14 @@ shared admission. Candidate observations separately include:
 No general Docker, cgroup v1/v2 resource applicability, bare-host
 containment, arbitrary rollback detection, power-loss durability or
 multi-host/multi-server-worker certification follows from these observations.
-The deferred original Phase 1 reference and required Phase 2 deployment,
-contention, security, reconciliation and six-condition benchmark gates
-remain prerequisites to release acceptance. See the
-[validation roadmap](design/06-validation-roadmap.md) for the unchanged
-quantitative protocol. There is no measured reference throughput,
-latency, fairness, recovery-duration or overhead claim here.
+The original Phase 1 reference and full Phase 2 deployment and six-condition
+benchmark certification remain unpassed. Production-scale reference gates
+are deferred from the narrow functional-release scope, not replaced by
+these observations or waived for later reference certification. Functional
+correctness, security, reconciliation, and deployment checks remain required
+under the narrowed scope.
+See the [validation roadmap](design/06-validation-roadmap.md) for the original
+quantitative protocol. There is no measured reference throughput, latency,
+fairness, recovery-duration, overhead, optimality or hard OS resource
+enforcement claim here. These observations are not exact-candidate
+artifact verification; D-08 approval remains separate.

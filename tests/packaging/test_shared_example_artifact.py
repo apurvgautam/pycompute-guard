@@ -162,7 +162,7 @@ print(json.dumps({
 }))
 """, cwd=tmp_path,
     ))
-    assert installed["version"] == metadata["Version"] == "0.1.0"
+    assert installed["version"] == metadata["Version"] == "0.2.0"
     assert set(installed["extras"]) == set(metadata.get_all("Provides-Extra"))
     assert {"shared", "coordinator", "fastapi", "dev"} <= set(installed["extras"])
     assert set(installed["requirements"]) == set(metadata.get_all("Requires-Dist"))

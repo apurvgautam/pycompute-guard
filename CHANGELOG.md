@@ -4,10 +4,11 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
-## Unreleased — shared admission candidate
+## 0.2.0 — unpublished functional-release candidate
 
 - Explicit Linux-only shared configuration for independent enrolled application
-  processes, with operator-selected global permit budget, per-project caps,
+  processes (one application process per enrolled slot), with operator-selected
+  global permit budget, per-project caps,
   bounded lanes/queues and round-robin opportunities among eligible projects.
   Local budgets and standalone defaults are unchanged.
 - Optional `shared` (HTTPX) and `coordinator` (h11 and HTTPX) extras; no
@@ -26,11 +27,14 @@ PyPI publication is deferred.
 work; it neither enforces hard OS resource limits nor guarantees hard
 cancellation or bounded shutdown. No automatic force/recovery, multi-host
 coordination, adaptive policies, or official multi-server-worker support.
-Functional examples have scoped native Linux, Compose and hosted hybrid
-smoke evidence; full deployment and production-scale reference certification/
-performance gates are still pending (see the operator guide). No release or version change is
-approved by these notes; the published standalone MVP support boundaries below
-are unchanged.
+The narrow Linux functional scope covers the provided native Linux, Compose
+and native/container hybrid topologies on one trusted host and one budget
+domain; scoped smoke observations are described in the operator guide.
+Full deployment and production-scale reference certification/performance
+gates, including numerical optimality claims, remain deferred and unpassed.
+Version 0.2.0 identifies this unpublished candidate only; a tag and publication
+require separate D-08 approval of the exact verified artifact set. The published
+standalone MVP support boundaries below are unchanged; PyPI remains deferred.
 
 ## 0.1.0 standalone MVP — GitHub release
 

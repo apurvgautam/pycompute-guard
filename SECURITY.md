@@ -5,8 +5,11 @@
 The standalone MVP `v0.1.0` is publicly available as a
 [GitHub-only release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred. No security-maintenance SLA is promised.
-The development checkout also contains unreleased Linux shared admission;
-it is not part of that published release and is not certified for production.
+The unpublished 0.2.0 functional-release candidate contains opt-in Linux
+shared admission; it is not part of that published release and is not certified
+for production. Its version metadata is not publication authorization: a tag
+and publication require separate D-08 approval of the exact verified source
+and artifacts.
 Do not depend on either mode as a security boundary or an application-level
 sandbox.
 
@@ -41,11 +44,14 @@ tokens, keys or third-party secrets. No response-time SLA is promised.
 - Inspection reads local resource information; review diagnostic output
   before sharing it outside the application environment.
 
-## Unreleased shared-admission trust boundary
+## Unpublished 0.2.0 shared-admission trust boundary
 
 - A deployment is one explicitly provisioned budget domain on one trusted
   Linux host, with one authoritative coordinator and a protected local
-  durable ledger. Shared admission is for cooperating apps, not mutually
+  durable ledger and one application process per enrolled slot. The functional
+  scope is limited to the provided native Linux, Compose and native/container
+  hybrid topologies; multi-host and multi-server-worker use is outside scope.
+  Shared admission is for cooperating apps, not mutually
   hostile tenants. The coordinator trusts conforming client retirement
   attestations; authentication does not establish physical containment.
   Configure separate OS service identities or independently verified container

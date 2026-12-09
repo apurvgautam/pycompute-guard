@@ -30,7 +30,7 @@ def test_wheel_extra_requirements(wheel: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         (name,) = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(name))
-    assert metadata["Version"] == "0.1.0"
+    assert metadata["Version"] == "0.2.0"
     assert {"shared", "coordinator"} <= set(metadata.get_all("Provides-Extra", []))
     requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
 

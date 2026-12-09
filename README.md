@@ -5,9 +5,12 @@ applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
 standalone MVP is published as a [GitHub-only `0.1.0` release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0).
 PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
-for the exact candidate and release status. The current development source
-also contains **unreleased, opt-in Linux shared admission**; it is not part of
-the published release. No new version or publication is approved here.
+for the exact v0.1.0 candidate and release status. The current source is an
+**unpublished 0.2.0 functional-release candidate**
+with opt-in Linux shared admission. It is not part of the published release.
+The 0.2.0 version metadata identifies only the candidate; no 0.2.0 tag or
+publication is authorized until separate D-08 approval of the exact verified
+source and artifacts.
 
 ## Installation
 
@@ -76,10 +79,10 @@ Each server worker creates its own guard and budget. See the
 [FastAPI guide](docs/fastapi.md) for lifecycle setup, request handling and the
 example endpoints.
 
-## Shared admission — unreleased development source
+## Shared admission — unpublished 0.2.0 candidate
 
 The published `v0.1.0` tag does **not** implement shared admission. From a
-matching development checkout or its candidate source distribution, use the
+matching 0.2.0 candidate checkout or its unpacked source distribution, use the
 `shared` extra for an enrolled Linux app and the `coordinator` extra for
 the Linux service and administrative CLI:
 
@@ -102,8 +105,14 @@ authenticated CLI, trust boundaries, and recovery requirements. Synthetic
 walkthroughs are provided for [two native Linux apps](examples/shared_native/README.md),
 [two Compose apps](examples/shared_compose/README.md), and
 [native/container hybrid](examples/shared_hybrid/README.md).
-These are candidate examples, not production support or certification.
-The guide records the exact evidence scope and remaining gates.
+The functional shared scope is one trusted Linux host and budget domain,
+one coordinator and one application process per enrolled slot, in the
+provided native Linux, Compose or native/container hybrid topologies.
+These examples are not production certification. No hard OS resource
+enforcement, reference benchmark performance, optimality, multi-host
+coordination or multi-server-worker support is claimed.
+The guide records the scoped evidence and deferred certification gates; the
+checkout-only scope record is `docs/design/09-shared-functional-release-scope.md`.
 
 ## Resource inspection
 
@@ -126,14 +135,14 @@ revalidate the budget. See the [API design](docs/design/05-api.md) for details.
 ## Local development
 
 ```sh
-python -m pip install -e ".[dev,fastapi]"
+python -m pip install -e ".[dev,fastapi,shared,coordinator]"
 python -m pytest -ra
 python -m mypy
 python -m build
 ```
 
 The base distribution has no third-party runtime dependencies. The `fastapi`
-extra installs the adapter dependency. The unreleased `shared` and
+extra installs the adapter dependency. The candidate's `shared` and
 `coordinator` extras install optional HTTPS transport dependencies; standalone
 usage still needs neither. Packaging tests
 build and install a wheel in clean environments outside the source tree; build
@@ -142,7 +151,10 @@ on standard-GIL CPython 3.11–3.14 on native Linux
 x86-64, macOS arm64 and Windows x86-64. Docker Desktop Linux aarch64 cgroup v2 has only partial live
 evidence for conservative fallback, worker invocation and cleanup; finite
 quota applicability and complete ancestry remain unverified. This is not
-general Docker, cgroup v1 or hybrid certification. The separate Linux
+general Docker, cgroup v1 or hybrid certification for the published MVP.
+The candidate's separately scoped shared functional observations are described
+in the shared guide; the published MVP observations do not certify shared mode.
+The separate Linux
 production-scale reference certification and numerical performance gates
 are deferred; no throughput, latency, overhead or hard resource guarantee is
 claimed. See the [MVP scope](docs/design/07-mvp-release-scope.md) and

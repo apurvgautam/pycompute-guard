@@ -1,0 +1,14 @@
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/**
+!examples/
+!examples/shared_native/
+!examples/shared_native/app.py
+!examples/shared_compose/
+!examples/shared_compose/verify_mounts.py
+**/__pycache__
+**/*.pyc
+**/*.egg-info

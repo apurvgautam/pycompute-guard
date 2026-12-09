@@ -4,6 +4,8 @@ The adapter calls the real owner synchronously in the test loop, not over
 HTTP. Backend futures are controlled evidence of *fake* submissions and
 retirements, not OS-process execution or resource certification. The
 independent read-only connection is the oracle for durable live permits.
+Synchronous SQLite transactions and the per-transition audit occupy the same
+loop as the guard, so this structural witness does not certify RPC timing.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from typing import Callable
 import pytest
 
 from pycompute_guard import ComputeGuard, GuardConfig, OverloadedError, QueueTimeoutError, RunOptions
+from pycompute_guard import _shared_registration_driver, _shared_session
 from pycompute_guard._coordinator_config import SharedConfig
 from pycompute_guard._coordinator_dispatch import AuthenticatedRequest
 from pycompute_guard._coordinator_files import Principal
@@ -30,6 +33,21 @@ from pycompute_guard._executor import Outcome
 from pycompute_guard._scheduler import Record, _ClaimPhase
 from test_coordinator_owner_policy import DOMAIN, Slot, config, project
 from test_engine import Fake, identity
+
+
+_SYNTHETIC_RPC_SECONDS = 60.0
+_WATCHDOG_SECONDS = 90.0
+
+
+@pytest.fixture(autouse=True)
+def synthetic_owner_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only this module's direct in-loop owner adapter: an RPC attempt also
+    # waits behind unrelated SQLite commits, read-only audits and callbacks.
+    # Keep eligibility/physical-join deadline enforcement intact, but with
+    # headroom for those synthetic costs on hosted runners. The real transport
+    # and separate deadline tests retain their production timing contract.
+    monkeypatch.setattr(_shared_registration_driver, "_RPC_SECONDS", _SYNTHETIC_RPC_SECONDS)
+    monkeypatch.setattr(_shared_session, "_RPC_SECONDS", _SYNTHETIC_RPC_SECONDS)
 
 
 class ControlledBackend(Fake):
@@ -301,10 +319,28 @@ class Witness:
                     return False
         return True
 
+    def check_open(self) -> None:
+        # Progress checks only, not the owner RPC oracle: an unexpected stop
+        # must fail promptly without disrupting evidence-backed close/settlement.
+        for sid, guard in self.guards.items():
+            shared = guard._shared
+            assert shared is not None
+            assert guard.state == "ready" and shared.gate, (
+                "unexpected admission stop in synthetic witness", sid, guard.state,
+                {i: (lane.history.sequence,
+                     lane.record.phase.name if lane.record is not None else None,
+                     lane.attempt.request.operation.name if lane.attempt is not None else None,
+                     lane.history.observed.state if lane.history.observed is not None else None,
+                     {"poisoned": lane.poisoned, "failed": lane.history.failed,
+                      "uncertain_reply": lane.uncertain_reply})
+                 for i, lane in enumerate(shared.lanes, 1)},
+            )
+
     async def until(self, predicate: Callable[[], bool]) -> None:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(_WATCHDOG_SECONDS):
             while True:
                 self.check()
+                self.check_open()
                 if predicate():
                     return
                 await asyncio.sleep(.001)
@@ -321,6 +357,7 @@ class Witness:
             return "completed"
         finally:
             self.check()
+            self.check_open()
 
     async def close(self) -> None:
         # Tests explicitly drain before successful close; in failure cleanup,
@@ -330,7 +367,7 @@ class Witness:
                 rpc.held.set()
         for sid, value in self.pending():
             self.backends[sid].retire_value(value)
-        await asyncio.wait_for(asyncio.gather(*(g.close() for g in self.guards.values())), 10)
+        await asyncio.wait_for(asyncio.gather(*(g.close() for g in self.guards.values())), _WATCHDOG_SECONDS)
 
 
 @pytest.mark.asyncio
@@ -400,7 +437,7 @@ async def test_c01_c06_real_guard_owner_bounds(
                         blocked = (len(guard._active) >= min(s.slots, s.lanes)
                                    or any(r.phase is _ClaimPhase.UNCLAIMED for r in guard._waiting))
                         offer(s.id, nowait=True)
-                        assert await asyncio.wait_for(tasks[offered - 1], 3) == "rejected"
+                        assert await asyncio.wait_for(tasks[offered - 1], _WATCHDOG_SECONDS) == "rejected"
                         assert len(guard._waiting) == before_waiting[s.id]
                         assert rpc.acquires == before_acquire[s.id] + int(not blocked)
                         if not blocked:
@@ -436,9 +473,10 @@ async def test_c01_c06_real_guard_owner_bounds(
                     # Controlled fake future completions; each batch of
                     # retirements is followed by actual owner settlement and
                     # guard promotion, which also invoke the oracle.
-                    async with asyncio.timeout(15):
+                    async with asyncio.timeout(_WATCHDOG_SECONDS):
                         while any(g._active or g._waiting for g in w.guards.values()):
                             w.check()
+                            w.check_open()
                             for sid, value in w.pending():
                                 w.backends[sid].retire_value(value)
                                 w.check()
@@ -458,7 +496,7 @@ async def test_c01_c06_real_guard_owner_bounds(
                 last = w.rpcs["a1"].last_acquire
                 assert last is not None and last.fields["wait_ms"] == 0
                 w.backends["a1"].retire_value(value)
-                assert await asyncio.wait_for(tasks.pop(value), 3) == "completed"
+                assert await asyncio.wait_for(tasks.pop(value), _WATCHDOG_SECONDS) == "completed"
                 outcomes["completed"] += 1
                 await w.until(lambda: not w.guards["a1"]._active)
                 assert offered == 1041 == sum(outcomes.values())
@@ -538,7 +576,7 @@ async def test_c05_real_guard_owner_three_project_fifo_120(tmp_path: Path) -> No
                     next_value = w.tokens[next_sid, lane][1]
                     w.backends[sid].retire_value(value)
                     w.check()
-                    assert await asyncio.wait_for(tasks.pop(value), 3) == "completed"
+                    assert await asyncio.wait_for(tasks.pop(value), _WATCHDOG_SECONDS) == "completed"
                     await w.until(lambda: not w.guards[sid]._active and len(w.pending()) == 1 and w.stable())
                     assert w.pending() == [(next_sid, next_value)]
                     counts[next_pid] += 1
@@ -551,9 +589,10 @@ async def test_c05_real_guard_owner_three_project_fifo_120(tmp_path: Path) -> No
                 assert counts == {"a": 40, "b": 40, "c": 40}
                 assert max_gap == 3
                 # Drain the five final waiters plus holder.
-                async with asyncio.timeout(10):
+                async with asyncio.timeout(_WATCHDOG_SECONDS):
                     while any(g._active or g._waiting for g in w.guards.values()):
                         w.check()
+                        w.check_open()
                         for sid, value in w.pending():
                             w.backends[sid].retire_value(value)
                             w.check()

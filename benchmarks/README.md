@@ -217,6 +217,94 @@ Other building blocks are deliberately separate:
   processes. The preflight reports `BLOCKED`; it neither configures controls nor
   certifies the host. Preserve its output even when blocked.
 
+### Materialize one ordinary comparison block (offline, not execution)
+
+`benchmarks.shared_block materialize` freezes one exact row of an indexed dry
+plan together with a common arrival trace and requested-only run descriptors.
+For example, after producing the original **non-smoke** calibration for the
+native primary envelope as described above, run in the rate-calibration
+runtime context (including its process affinity):
+
+```sh
+python -m benchmarks.shared_matrix plan --deployment native --envelope primary \
+  --workloads /evidence/host-a-workloads/workloads.json \
+  --rates /evidence/host-a-native-primary-rates/rates.json \
+  --output /protected/evidence/shared-linked-plan-001
+
+python -m benchmarks.shared_block materialize \
+  --plan /protected/evidence/shared-linked-plan-001 \
+  --block-id native-primary-primary-equal-H-0.7-None-r1 \
+  --workloads /evidence/host-a-workloads/workloads.json \
+  --rates /evidence/host-a-native-primary-rates/rates.json \
+  --duration 180 --cap 128 \
+  --output /protected/evidence/shared-block-001
+```
+
+- Select the exact `blocks[].id` from the original `plan.json` (including its
+  repetition suffix). A plan without linked calibration or a smoke calibration
+  is not sufficient; provide both original raw indexed stage directories via
+  their frozen filenames. If the plan linked `--preflight`, supply that same
+  indexed directory to materialization as well; omit it otherwise. The command
+  verifies and reconstructs the full plan, not just the chosen row. Changes to
+  recorded candidate HEAD, source hashes, calibration or plan content require
+  consistent inputs and, when appropriate, a new plan. Preserve all originals;
+  the output must be new, beneath an existing parent, and outside input evidence.
+- The ordinary block supports native and Compose recipe labels and the
+  envelope/profile/distribution combinations present in the plan. Supported
+  lanes are H (0.25R, 0.7R), midpoint (1R), O (1.5R, 2R), A (0.7R, 1.5R),
+  and H-policy-off (0.7R, not in matched-worker blocks). Neither deployment is
+  actually launched or verified. Hybrid, fractional-quota, F, cold-start,
+  isolated-single-active, T and H-30min are not materialized by this command.
+- The block fixes warmup at 60 s and derives seed, distribution, profile and
+  offered compute rate from the selected row; R is not recalibrated or retuned.
+  Supply a uniform measurement duration of 180–1,800 s and a common outstanding
+  cap (integer 1–512). The example values are requested settings, not qualified
+  capacity. Non-smoke traces require at least 1,000 measured offered arrivals
+  per selected compute class and for light traffic (aggregated over projects),
+  offered compute rate within 0.1–500/s and at most 100,000 total arrivals
+  including warmup. A shorter/faster trace that fails these checks is rejected,
+  not clipped; any extension must be uniform before paired execution. Offered
+  minima do not establish successful latency sample counts or grant opportunities.
+- For a `shift` row, add `--shift-phases /path/to/phases.json`: a JSON array
+  of exactly three objects with `start_offset`, `end_offset` (seconds from
+  the beginning of warmup), and `weights` (all of `project-a`, `project-b`,
+  `project-c`, integer 0–100). Intervals must be positive, contiguous and
+  cover 0 through 60 + duration, with respectively one, three and two projects
+  having nonzero compute demand. The caller must freeze phase boundaries,
+  identities and weights; their approval is not verified. For an A row,
+  add `--abandon-after` with an explicit offset in seconds (0.001–4.999,
+  strictly before the 5 s client deadline); a seeded floor(10%) of compute
+  arrivals per warmup/measurement phase receives that deadline. These settings
+  are required only for their respective distribution/lane and forbidden
+  otherwise; they are not verified demand-shift or abandonment observations.
+- The output contains `plan.json` and `plan-sha256.json` (original plan and
+  index bytes), `trace/` (indexed trace, manifest and calibration snapshots)
+  and `manifest.json` (chosen row, provenance, trace hash and six ordered
+  `BLOCKED_NOT_RUN` descriptors pointing to the same trace); root `sha256.json`
+  indexes the resulting evidence. The descriptors carry only requested envelope,
+  app/pool, coordinator, client, policy/deadline, warmup, measurement and drain
+  settings. A successful command reports `executed: false` and
+  `reference_status: BLOCKED`; it changes no OS controls and starts no service
+  or traffic. Retain the full original calibration directories, not only the
+  consumed tables/manifests/index snapshots. Hashes do not authenticate evidence.
+
+The separate Python interfaces `benchmarks.inputs.audit_evidence(...)` and
+`benchmarks.shared_load.audit_trace_evidence(directory)` reconstruct indexed
+raw calibration and deterministic trace evidence **offline**, without comparing
+recorded rate-process facts to the auditor's current runtime. The latter
+returns a summary, not an executable schedule. Non-smoke trace audits still
+require the original raw calibration evidence at the recorded paths, matching
+snapshots and offered minima. Neither audit qualifies a runtime or authorizes
+traffic. `inputs.load(...)` and calibrated `shared_load.load_trace(...)` still
+require a strict runtime match (Python version, platform, machine, logical CPU
+count and process affinity); plan/materialization and calibrated `run_traffic`
+retain these checks. Offline auditability does not enable a separate isolated
+reference generator to replay the trace or remove the strict runtime check.
+Independent app/generator environment verification and an actual reference
+runner remain required, as do cap sufficiency, warmup coverage, drain and
+uniform fairness/sample extensions. Do not interpret an indexed block or six
+requested descriptors as a completed comparison.
+
 A hosted four-CPU environment can support functional checks but is not the
 approved reference host: that requires independently verified, otherwise idle
 Linux x86-64 with at least eight logical CPUs and 16 GiB RAM, actual enforced

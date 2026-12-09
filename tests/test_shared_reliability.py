@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,6 +44,8 @@ def test_memory_assessment_blocks_missing_identity_or_coverage():
     assert soak.memory_assessment(grown, False)["status"] == "fail"
 
 
+@pytest.mark.skipif(not hasattr(os.stat_result, "st_blocks"),
+                    reason="allocated storage accounting requires POSIX st_blocks")
 def test_storage_missing_unexpected_or_overbound_fails(tmp_path: Path):
     (tmp_path / "owner.lock").write_bytes(b"lock")
     with pytest.raises(soak.EvidenceError, match="persistent_storage_missing"):
@@ -178,6 +181,8 @@ def test_drain_all_preserves_every_raw_observation_even_first_invalid(tmp_path):
     assert all(not guard._shared_trace.drain() for guard in guards.values())
 
 
+@pytest.mark.skipif(not hasattr(os.stat_result, "st_blocks"),
+                    reason="allocated storage accounting requires POSIX st_blocks")
 def test_storage_one_lstat_and_disappearing_journal(tmp_path, monkeypatch):
     for name in ("owner.lock", "ledger.db", "ledger.db-journal"):
         (tmp_path / name).touch()
@@ -260,6 +265,8 @@ def test_failed_exercise_preserves_partial_raw_evidence_before_and_after_close(t
         *soak.PUBLIC_FILES, "cleanup-start.json"}
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid"),
+                    reason="prepared output verification requires POSIX ownership and mode bits")
 def test_supervised_child_defers_hash_until_supervisor_verifies_exit(tmp_path, monkeypatch):
     out = tmp_path / "reserved"
     out.mkdir(mode=0o700)

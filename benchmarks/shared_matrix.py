@@ -228,7 +228,7 @@ def source_hashes() -> dict[str, str]:
     paths = [*(ROOT / "benchmarks").glob("*.py"), *(ROOT / "src/pycompute_guard").rglob("*.py"),
              *(ROOT / "docs/design").glob("*.md"), ROOT / "pyproject.toml", ROOT / "benchmarks/requirements.txt",
              ROOT / "CHECKLIST.md"]
-    return {str(p.relative_to(ROOT)): digest(p) for p in sorted(paths)}
+    return {p.relative_to(ROOT).as_posix(): digest(p) for p in sorted(paths)}
 
 
 def calibration_record(frozen: inputs.CalibratedInputs | None, deployment: str, envelope: str) -> dict[str, Any]:

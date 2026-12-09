@@ -2,7 +2,7 @@
 from collections import Counter
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 
@@ -177,6 +177,19 @@ def test_synthetic_calibration_link_not_certification():
                for r in p["blocks"] if r["profile"] == "primary")
     with pytest.raises(ValueError, match="mismatch"):
         matrix.build_plan("compose", "matched-worker", 2, frozen=f)
+
+
+def test_source_hashes_use_posix_paths_with_windows_relative_paths(monkeypatch):
+    relative_to = Path.relative_to
+
+    def windows_relative_to(path, *other):
+        return PureWindowsPath(*relative_to(path, *other).parts)
+
+    monkeypatch.setattr(Path, "relative_to", windows_relative_to)
+    hashes = matrix.source_hashes()
+    assert hashes["docs/design/06-validation-roadmap.md"] == matrix.digest(
+        matrix.ROOT / "docs/design/06-validation-roadmap.md")
+    assert all("\\" not in path for path in hashes)
 
 
 def test_preflight_index_bound_and_no_bypass(tmp_path):

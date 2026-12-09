@@ -180,8 +180,14 @@ def _expected_expiry(queue_deadline: float | None, response_deadline: float | No
 def replay(output: Path, arrivals: list[Any], routes: dict[str, list[dict[str, Any]]],
            clients: dict[str, list[dict[str, Any]]], slots: int, queue: int,
            policy_off: bool, invalid: list[str], *,
-           correlation_issues: list[str] | None = None) -> dict[str, Any]:
-    """Replay identities and mutations, never reconstruct missing events from HTTP."""
+           correlation_issues: list[str] | None = None,
+           accounting_records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Replay identities and mutations, never reconstruct missing events from HTTP.
+
+    By default write the legacy accounting artifact. When a caller supplies
+    an accounting sink, return records through that sink without modifying
+    the input evidence directory.
+    """
     # Reuse the HTTP runner's independent file/schema, worker/route and
     # per-compute client integrity checks. Resource or light-route metric
     # failures do not themselves disprove the trace's execution correlation.
@@ -189,7 +195,7 @@ def replay(output: Path, arrivals: list[Any], routes: dict[str, list[dict[str, A
     rows = _rows(output / RAW, issues)
     try:
         meta = json.loads((output / METADATA).read_text(), object_pairs_hook=_unique_object)
-        if not (isinstance(meta, dict) and all(meta.get(k) == v for k, v in settings().items()) and
+        if not (isinstance(meta, dict) and all(type(meta.get(k)) is type(v) and meta.get(k) == v for k, v in settings().items()) and
                 meta.get("collection_finalized") is True and
                 all(_integer(meta.get(k)) for k in ("written_events", "dropped", "batches"))):
             raise ValueError("invalid metadata")
@@ -533,7 +539,10 @@ def replay(output: Path, arrivals: list[Any], routes: dict[str, list[dict[str, A
         for record in accounting:
             if record["retirement_has_replayed_local_proof"]:
                 record["confirmed_retirement_reason"] = record["observed_retirement_reason"]
-    (output / ACCOUNTING).write_text(json.dumps(accounting, indent=2, allow_nan=False) + "\n")
+    if accounting_records is None:
+        (output / ACCOUNTING).write_text(json.dumps(accounting, indent=2, allow_nan=False) + "\n")
+    else:
+        accounting_records.extend(accounting)
     invalid.extend("guard_trace:" + issue for issue in issues)
     return {"valid": not issues, "invalid_reasons": issues, "metadata": meta,
             "observed_event_count": len(rows),

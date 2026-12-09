@@ -389,6 +389,15 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "latency_by_outcome": metrics}
 
 
+async def _sleep_until(loop: asyncio.AbstractEventLoop, due: float) -> None:
+    """Wait for the actual monotonic deadline, even on an early timer wake."""
+    # Preserve the event-loop yield when already due. If the timer woke early,
+    # await another positive sleep rather than busy-waiting on the clock.
+    await asyncio.sleep(max(0, due - loop.time()))
+    while (remaining := due - loop.time()) > 0:
+        await asyncio.sleep(max(.001, remaining))
+
+
 async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: Path) -> dict[str, Any]:
     """Replay a pre-frozen trace. Callers must own and already run the fixtures.
 
@@ -440,7 +449,7 @@ async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: 
         try:
             for a in trace:
                 due = origin + a.offset
-                await asyncio.sleep(max(0, due - loop.time()))
+                await _sleep_until(loop, due)
                 completed({task for task in pending if task.done()})
                 if len(pending) + uncertain >= cap or loop.time() >= end:
                     row = {**asdict(a), "planned_monotonic": due, "actual_send_monotonic": None,
@@ -451,7 +460,7 @@ async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: 
                     continue
                 pending.add(asyncio.create_task(_request(clients[a.project], endpoints[a.project], a, origin, end)))
                 peak = max(peak, len(pending) + uncertain)
-            await asyncio.sleep(max(0, end - loop.time()))
+            await _sleep_until(loop, end)
             if pending:
                 done, _ = await asyncio.wait(pending)
                 completed(done)

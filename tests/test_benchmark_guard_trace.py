@@ -377,3 +377,18 @@ def test_success_then_already_delivered_abandonment_remains_valid(evidence):
     assert result["invalid_reasons"] == []
     assert result["measurement_attempt_counts"]["abandon:already_delivered"] == 1
     assert result["measurement_latency_distributions"]["active_reservation_after_abandonment_or_timeout_ms"]["n"] == 0
+
+
+def test_optional_accounting_sink_is_read_only_and_matches_legacy_artifact(evidence):
+    output, arrivals, routes, clients, *_ = evidence
+    result = analyze(evidence)
+    path = output / ACCOUNTING
+    expected = json.loads(path.read_text())
+    path.unlink()
+    path.mkdir()
+    records = []
+    invalid = []
+    actual = replay(output, arrivals, routes, clients, 1, 1, False, invalid, accounting_records=records)
+    assert not invalid and actual == result
+    assert json.loads(json.dumps(records)) == expected
+    assert path.is_dir()

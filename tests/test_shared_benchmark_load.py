@@ -168,6 +168,26 @@ async def local_fixtures(stack, trace, *, delay=0., bad_checksum=False, redirect
 
 
 @pytest.mark.asyncio
+async def test_sleep_until_rechecks_early_timer_wakeup(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 10.
+    delays = []
+
+    async def early_first_sleep(delay):
+        nonlocal now
+        delays.append(delay)
+        now += delay - .0005 if len(delays) == 1 else delay
+
+    monkeypatch.setattr(load.asyncio, "sleep", early_first_sleep)
+    loop = SimpleNamespace(time=lambda: now)
+    due = now + .100
+    await load._sleep_until(loop, due)
+    assert now >= due
+    assert delays == pytest.approx([.100, .001])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_checksum,redirect", [(False, False), (True, False), (False, True)])
 async def test_local_driver_complete_accounting_and_no_redirect(tmp_path, bad_checksum, redirect):
     directory, output = tmp_path / "trace", tmp_path / "driver"

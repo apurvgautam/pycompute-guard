@@ -26,6 +26,8 @@ LANES = {"primary": (4, Fraction(4), 4 * GIB),
 MAX_READ = 1024 * 1024
 MAX_CPUS = 16384
 MAX_THREADS = 4096
+MAX_PID = 2 ** 31 - 1
+NAMESPACE_NAMES = ("mnt", "cgroup", "pid")
 MAX_DEPTH = 64
 VERIFIED_CFS_MAX_US = (1 << 44) - 1
 
@@ -320,35 +322,69 @@ def cgroup_snapshot(value: str | None, mountinfo: str | None, *, pid: int, quota
     return result
 
 
-def identity(proc: Path) -> str | None:
+def identity(proc: Path, pid: int) -> int | None:
+    """Observe only the numeric starttime (Linux /proc/<pid>/stat field 22)."""
     data = read(proc / "stat")
-    if data is None or ")" not in data:
+    # comm may itself contain parentheses or spaces; never emit its contents.
+    if data is None or not data.startswith(f"{pid} (") or ") " not in data:
         return None
-    fields = data.rsplit(")", 1)[1].split()
-    return fields[19] if len(fields) > 19 and uint(fields[19]) is not None else None
-
-
-def namespaces(proc: Path) -> tuple[tuple[int, int], ...] | None:
-    try:
-        # The same mount namespace does not rule out a different process root.
-        paths = [*(proc / "ns" / n for n in ("mnt", "cgroup", "pid")), proc / "root"]
-        return tuple((s.st_dev, s.st_ino) for s in (p.stat() for p in paths))
-    except OSError:
+    fields = data.rsplit(") ", 1)[1].split()
+    if (len(fields) <= 19 or not re.fullmatch(r"[RSDZTtWXxKPI]", fields[0])
+            or any(not re.fullmatch(r"-?[0-9]{1,20}", field) for field in fields[1:19])
+            or not re.fullmatch(r"[0-9]{1,20}", fields[19])):
         return None
+    starttime = int(fields[19])
+    return starttime if starttime <= 2 ** 64 - 1 else None
 
 
-def threads(proc: Path) -> list[tuple[int, list[int] | None, str | None, tuple[tuple[int, int], ...] | None]] | None:
+def boot_id(proc: Path) -> str | None:
+    return sanitized(read(proc / "sys/kernel/random/boot_id"),
+                     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def namespaces(proc: Path) -> tuple[tuple[int, int] | None, ...]:
+    # The same mount namespace does not rule out a different process root.
+    paths = [*(proc / "ns" / n for n in NAMESPACE_NAMES), proc / "root"]
+    ids = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            ids.append((stat.st_dev, stat.st_ino))
+        except OSError:
+            ids.append(None)
+    return tuple(ids)
+
+
+def process_identity(pid: int, proc: Path, starttime: int | None,
+                     ns: tuple[tuple[int, int] | None, ...]) -> dict[str, Any]:
+    def identifier(pair: tuple[int, int] | None) -> dict[str, int] | None:
+        return {"device": pair[0], "inode": pair[1]} if pair is not None else None
+
+    return {"pid": pid if starttime is not None else None, "boot_id": boot_id(proc), "starttime_ticks": starttime,
+            "namespaces": {name: identifier(pair) for name, pair in zip(NAMESPACE_NAMES, ns)},
+            "root": identifier(ns[-1])}
+
+
+def threads(proc: Path) -> list[tuple[int, list[int] | None, str | None,
+                                     tuple[tuple[int, int] | None, ...], int]] | None:
     try:
         rows = []
         for task in (proc / "task").iterdir():
             if not task.name.isascii() or not task.name.isdecimal():
                 continue
-            if len(rows) >= MAX_THREADS:
+            tid = uint(task.name)
+            if tid is None or not 0 < tid <= MAX_PID or task.name != str(tid) or len(rows) >= MAX_THREADS:
+                return None
+            starttime = identity(task, tid)
+            if starttime is None:
                 return None
             affinity = [line.split(":", 1)[1] for line in (read(task / "status") or "").splitlines()
                         if line.startswith("Cpus_allowed_list:")]
-            rows.append((int(task.name), cpus(affinity[0]) if len(affinity) == 1 else None,
-                         read(task / "cgroup"), namespaces(task)))
+            rows.append((tid, cpus(affinity[0]) if len(affinity) == 1 else None,
+                         read(task / "cgroup"), namespaces(task), starttime))
+            # A vanished or reused TID is not a stable thread observation.
+            if starttime != identity(task, tid):
+                return None
         return sorted(rows) if rows else None
     except OSError:
         return None
@@ -360,26 +396,46 @@ def role_snapshot(pid: int | None, *, proc: Path = Path("/proc"), linux: bool | 
         linux = sys.platform == "linux"
     result: dict[str, Any] = {"supplied_pid": pid, "observed_pid": None, "status": "not-supplied", "thread_count": None,
                               "affinity_union": None, "all_threads_same_affinity": None,
-                              "namespace_scope": "unknown", "cgroup": None}
+                              "namespace_scope": "unknown", "cgroup": None,
+                              "process_identity": {"status": "unknown", "before": None, "after": None,
+                                                   "scope": "two local process identity reads; not proof of continuity or isolation"}}
     if pid is None:
+        return result
+    if type(pid) is not int or not 0 < pid <= MAX_PID:
+        result.update(supplied_pid=None, status="invalid-pid")
         return result
     if not linux:
         result["status"] = "unsupported-platform"
         return result
     path = proc / str(pid)
-    start = identity(path)
+    start = identity(path, pid)
     own_ns, role_ns = namespaces(proc / "self"), namespaces(path)
-    before = threads(path)
-    if start is None or before is None:
-        result["status"] = "unavailable"
-        return result
-    same_group = len({row[2] for row in before}) == 1 and before[0][2] is not None
-    same_ns = own_ns is not None and role_ns == own_ns and all(row[3] == role_ns for row in before)
-    mountinfo = read(path / "mountinfo") if same_group and same_ns else None
-    group = cgroup_snapshot(before[0][2], mountinfo, pid=pid, quota_maximum=quota_maximum) if same_group and same_ns else None
-    if (start != identity(path) or before != threads(path) or role_ns != namespaces(path)
-            or own_ns != namespaces(proc / "self") or (same_group and same_ns and mountinfo != read(path / "mountinfo"))):
+    before_identity = process_identity(pid, proc, start, role_ns)
+    before = threads(path) if start is not None and before_identity["boot_id"] is not None else None
+    leader_matches = before is not None and any(row[0] == pid and row[4] == start for row in before)
+    same_group = bool(before) and len({row[2] for row in before}) == 1 and before[0][2] is not None
+    same_ns = (all(pair is not None for pair in own_ns) and role_ns == own_ns
+               and before is not None and all(row[3] == role_ns for row in before))
+    observe_group = same_group and same_ns and leader_matches
+    mountinfo = read(path / "mountinfo") if observe_group else None
+    group = cgroup_snapshot(before[0][2], mountinfo, pid=pid, quota_maximum=quota_maximum) if observe_group else None
+    after = threads(path) if before is not None else None
+    after_own_ns, after_role_ns = namespaces(proc / "self"), namespaces(path)
+    after_mountinfo = read(path / "mountinfo") if observe_group else None
+    end = identity(path, pid)
+    after_identity = process_identity(pid, proc, end, after_role_ns)
+    evidence = result["process_identity"]
+    evidence.update(before=before_identity, after=after_identity)
+    if before_identity != after_identity:
+        evidence["status"] = "changed-during-observation"
+    elif start is not None and before_identity["boot_id"] is not None and all(pair is not None for pair in role_ns):
+        evidence["status"] = "stable-across-observation"
+    if (before_identity != after_identity or before != after or own_ns != after_own_ns
+            or mountinfo != after_mountinfo):
         result["status"] = "changed-during-observation"
+        return result
+    if not leader_matches:
+        result["status"] = "unavailable"
         return result
     result.update(status="observed-local-process", observed_pid=pid, thread_count=len(before),
                   namespace_scope="same-mount-cgroup-pid-namespaces-and-root" if same_ns else "different-or-unavailable",
@@ -481,7 +537,7 @@ def write_evidence(output: Path, report: dict[str, Any]) -> None:
 
 def parse_pid(value: str) -> int:
     number = uint(value)
-    if number is None or not 0 < number <= 2 ** 31 - 1:
+    if number is None or not 0 < number <= MAX_PID:
         raise argparse.ArgumentTypeError("expected positive local PID")
     return number
 

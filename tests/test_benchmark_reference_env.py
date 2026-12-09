@@ -156,12 +156,21 @@ def test_host_sysfs_and_proc_fixture(tmp_path):
     assert "SECRET" not in json.dumps(host)
 
 
-def process_fixture(proc: Path, mount: Path, pid: int, affinities: tuple[str, ...], *, group_name: str = "app") -> None:
+BOOT_ID = "abcde012-3456-789a-bcde-f0123456789a"
+
+
+def stat_record(pid: int, starttime: int = 555) -> str:
     # starttime is field 22; file deliberately includes ')' in comm.
-    put(proc / str(pid) / "stat", f"{pid} (command) inside) S " + " ".join(["0"] * 18 + ["555"]))
+    return f"{pid} (private command) inside) S " + " ".join(["0"] * 18 + [str(starttime)])
+
+
+def process_fixture(proc: Path, mount: Path, pid: int, affinities: tuple[str, ...], *, group_name: str = "app") -> None:
+    put(proc / "sys/kernel/random/boot_id", BOOT_ID + "\n")
+    put(proc / str(pid) / "stat", stat_record(pid))
     put(proc / str(pid) / "mountinfo", mount_line(mount))
     for index, affinity in enumerate(affinities):
         path = proc / str(pid) / "task" / str(pid + index)
+        put(path / "stat", stat_record(pid + index, 555 + index))
         put(path / "status", f"Name:\tprivate\nCpus_allowed_list:\t{affinity}\n")
         put(path / "cgroup", f"0::/{group_name}\n")
     group(mount / group_name, pid=pid, affinity=affinities[0])
@@ -231,6 +240,178 @@ def test_thread_change_or_namespace_mismatch(tmp_path, monkeypatch):
     role = env.role_snapshot(123, proc=proc, linux=True)
     assert role["status"] == "changed-during-observation"
     assert role["affinity_union"] is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+def test_role_identity_exact_typed_observations(tmp_path):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3", "0-3"))
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    evidence = role["process_identity"]
+    assert evidence["status"] == "stable-across-observation"
+    assert evidence["before"] == evidence["after"]
+    sample = evidence["before"]
+    assert sample["pid"] == 123 and type(sample["pid"]) is int
+    assert sample["boot_id"] == BOOT_ID
+    assert sample["starttime_ticks"] == 555 and type(sample["starttime_ticks"]) is int
+    for name in ("mnt", "cgroup", "pid"):
+        st = (proc / "123/ns" / name).stat()
+        assert sample["namespaces"][name] == {"device": st.st_dev, "inode": st.st_ino}
+        assert all(type(value) is int for value in sample["namespaces"][name].values())
+    st = (proc / "123/root").stat()
+    assert sample["root"] == {"device": st.st_dev, "inode": st.st_ino}
+    assert json.loads(json.dumps(evidence)) == evidence
+    assert "private command" not in json.dumps(role)
+    assert str(tmp_path) not in json.dumps(role)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+@pytest.mark.parametrize("change", ["process", "boot", "namespace", "thread", "vanished"])
+def test_role_identity_change_discards_role_observation(tmp_path, monkeypatch, change):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3", "0-3"))
+    original = env.cgroup_snapshot
+
+    def changing(*args, **kwargs):
+        observation = original(*args, **kwargs)
+        if change == "process":
+            put(proc / "123/stat", stat_record(123, 777))
+        elif change == "boot":
+            put(proc / "sys/kernel/random/boot_id", "fedcb012-3456-789a-bcde-f0123456789a")
+        elif change == "namespace":
+            (proc / "123/ns/pid").unlink()
+            put(proc / "123/ns/pid", "replacement")
+        elif change == "thread":
+            put(proc / "123/task/124/stat", stat_record(124, 777))
+        elif change == "vanished":
+            (proc / "123/stat").unlink()
+        return observation
+
+    monkeypatch.setattr(env, "cgroup_snapshot", changing)
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    assert role["status"] == "changed-during-observation"
+    assert all(role[key] is None for key in ("observed_pid", "cgroup", "affinity_union", "thread_count"))
+    evidence = role["process_identity"]
+    assert evidence["before"]["starttime_ticks"] == 555
+    if change == "thread":
+        assert evidence["before"] == evidence["after"]  # process identity alone is insufficient
+    else:
+        assert evidence["status"] == "changed-during-observation"
+        assert evidence["before"] != evidence["after"]
+    host = {"system": "Linux", "architecture": "x86_64", "logical_cpu_count": 8, "ram_bytes": 16 * env.GIB}
+    assessment = env.evaluate(host, role, role, "primary")
+    assert assessment["status"] == "blocked"
+    assert assessment["observation_checks"]["distinct_observed_app_generator_pids"] == "unknown"
+    assert assessment["observation_checks"]["app_affinity_width"] == "unknown"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+@pytest.mark.parametrize("record", [None, "", "SECRET", "wrong-pid", "bad-start", "overflow", "bad-state", "short"])
+def test_role_unknown_process_stat(tmp_path, record):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3",))
+    path = proc / "123/stat"
+    if record is None:
+        path.unlink()
+    else:
+        if record == "wrong-pid":
+            record = stat_record(999)
+        elif record == "bad-start":
+            record = stat_record(123, -1)
+        elif record == "overflow":
+            record = stat_record(123, 2 ** 64)
+        elif record == "bad-state":
+            record = stat_record(123).replace(") S ", ") Q ")
+        elif record == "short":
+            record = stat_record(123).rsplit(" ", 1)[0]
+        put(path, record)
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    evidence = role["process_identity"]
+    assert role["status"] == "unavailable"
+    assert evidence["status"] == "unknown"
+    assert evidence["before"]["starttime_ticks"] is None
+    assert evidence["before"]["pid"] is None
+    assert evidence["after"] == evidence["before"]
+    assert role["observed_pid"] is None
+    assert "SECRET" not in json.dumps(role)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+@pytest.mark.parametrize("record", [None, "PRIVATE", BOOT_ID + " extra"])
+def test_role_unknown_boot_id(tmp_path, record):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3",))
+    path = proc / "sys/kernel/random/boot_id"
+    if record is None:
+        path.unlink()
+    else:
+        put(path, record)
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    assert role["status"] == "unavailable"
+    assert role["observed_pid"] is None
+    evidence = role["process_identity"]
+    assert evidence["status"] == "unknown"
+    assert evidence["before"]["boot_id"] is None
+    assert evidence["after"]["boot_id"] is None
+    assert "PRIVATE" not in json.dumps(role)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+def test_role_partial_namespace_identity(tmp_path):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3",))
+    (proc / "123/ns/cgroup").unlink()
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    assert role["namespace_scope"] == "different-or-unavailable"
+    assert role["cgroup"] is None
+    evidence = role["process_identity"]
+    assert evidence["status"] == "unknown"
+    assert evidence["before"] == evidence["after"]
+    assert evidence["before"]["namespaces"]["cgroup"] is None
+    assert evidence["before"]["namespaces"]["pid"] is not None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proc namespace fixture")
+def test_role_missing_thread_identity_or_intra_sample_tid_reuse(tmp_path, monkeypatch):
+    proc, mount = tmp_path / "proc", tmp_path / "cg"
+    process_fixture(proc, mount, 123, ("0-3", "0-3"))
+    path = proc / "123/task/124/stat"
+    path.unlink()
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    assert role["status"] == "unavailable"
+    assert role["observed_pid"] is None
+    put(path, stat_record(124, 556))
+    # A matching leader task starttime is required, not just its numeric PID.
+    put(proc / "123/task/123/stat", stat_record(123, 777))
+    assert env.role_snapshot(123, proc=proc, linux=True)["observed_pid"] is None
+    put(proc / "123/task/123/stat", stat_record(123))
+    original = env.read
+
+    def changing(path):
+        if path == proc / "123/task/124/status":
+            put(proc / "123/task/124/stat", stat_record(124, 557))
+        return original(path)
+
+    monkeypatch.setattr(env, "read", changing)
+    role = env.role_snapshot(123, proc=proc, linux=True)
+    assert role["status"] == "unavailable"
+    assert role["affinity_union"] is None
+
+
+def test_role_identity_platform_fallback_and_invalid_pid(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("no identity reads expected")
+
+    monkeypatch.setattr(env, "read", unexpected)
+    for pid, linux, status in [(123, False, "unsupported-platform"), (None, True, "not-supplied"),
+                               (0, True, "invalid-pid"), (True, True, "invalid-pid"),
+                               (2 ** 31, True, "invalid-pid")]:
+        role = env.role_snapshot(pid, linux=linux)
+        assert role["status"] == status
+        evidence = role["process_identity"]
+        assert evidence["status"] == "unknown"
+        assert evidence["before"] is None and evidence["after"] is None
+        assert role["observed_pid"] is None
 
 
 def test_read_bound_and_hash_index(tmp_path):

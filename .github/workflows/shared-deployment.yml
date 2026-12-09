@@ -122,3 +122,55 @@ jobs:
           # smoke.py owns cleanup of its exact container/network IDs. Leave
           # synthetic protected fixture files in HOME; no artifact upload,
           # recovery/reset, broad pruning or external state services.
+
+  dns-hybrid:
+    name: Mixed numeric and DNS x86-64 witness (functional only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install the exact candidate coordinator and record dependencies
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m pip install '.[coordinator]'
+          python -m pip freeze
+      - name: Require native non-root Linux and local Docker
+        shell: bash
+        run: |
+          python -c 'from scripts.shared_dns_hybrid import preflight; preflight()'
+          openssl version
+          ip -V
+      - name: Acquire the ordinary base image and compatible wheels
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          d() { docker --host unix:///var/run/docker.sock "$@"; }
+          wheels="$(mktemp -d "$HOME/.pcg-dns-wheels-XXXXXXXX")"
+          chmod 700 "$wheels"
+          printf 'WHEELHOUSE=%s\n' "$wheels" >> "$GITHUB_ENV"
+          d pull python:3.12-slim
+          test "$(d image inspect python:3.12-slim --format '{{.Os}} {{.Architecture}}')" = 'linux amd64'
+          d run --rm --pull never --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$wheels,dst=/wheelhouse" \
+            python:3.12-slim python -m pip download --no-cache-dir --only-binary=:all: \
+            --dest /wheelhouse 'setuptools>=77' wheel 'httpx>=0.28,<0.29' 'h11>=0.16,<0.17'
+      - name: Build offline and exercise the disposable mixed witness
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo 'FUNCTIONAL WITNESS ONLY: not dedicated Linux reference, contention, recovery, performance or containment certification.'
+          # The script rechecks local engine mapping, owns its exact fixture
+          # lifecycle, and builds without network access using the wheelhouse.
+          # Never upload enrollment, ledger or private process logs.
+          python scripts/shared_dns_hybrid.py --wheelhouse "$WHEELHOUSE"

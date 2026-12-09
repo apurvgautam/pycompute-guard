@@ -65,3 +65,69 @@ def test_base_wheel_has_no_transport_dependencies(wheel: Path, tmp_path: Path) -
          "assert importlib.util.find_spec('h11') is None"],
         cwd=tmp_path, env=env, check=True, timeout=30,
     )
+
+
+@pytest.mark.parametrize("extra", ["shared", "coordinator"])
+@pytest.mark.parametrize("httpx_mode", ["minimum", "latest"])
+def test_transport_extra_clean_install(
+    wheel: Path, tmp_path: Path, extra: str, httpx_mode: str,
+) -> None:
+    environment = tmp_path / "env"
+    venv.EnvBuilder(with_pip=True).create(environment)
+    bin_dir = environment / ("Scripts" if os.name == "nt" else "bin")
+    python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    cli = bin_dir / ("pycompute-guard.exe" if os.name == "nt" else "pycompute-guard")
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+
+    def run(*args: str) -> str:
+        return subprocess.run(
+            args, cwd=tmp_path, env=env, check=True, timeout=240,
+            text=True, stdout=subprocess.PIPE,
+        ).stdout
+
+    requirements = [f"{wheel}[{extra}]"]
+    if httpx_mode == "minimum":
+        requirements.append("httpx==0.28.0")
+    # The latest case lets pip resolve the latest supported release under
+    # the wheel's own constraints, rather than pinning a moving version.
+    run(str(python), "-m", "pip", "install", "--disable-pip-version-check", *requirements)
+    run(str(python), "-m", "pip", "check")
+    output = run(
+        str(python), "-I", "-c", """
+import importlib.metadata as metadata
+import importlib.util
+from pathlib import Path
+import sys
+
+import pycompute_guard
+from pycompute_guard import ComputeGuard, SharedConfig
+from pycompute_guard._coordinator_client import CoordinatorClient
+
+assert Path(pycompute_guard.__file__).resolve().is_relative_to(sys.prefix)
+assert ComputeGuard().shared is None
+assert importlib.util.find_spec("fastapi") is None
+assert "fastapi" not in sys.modules
+if sys.argv[1] == "coordinator":
+    import h11
+    from pycompute_guard._coordinator_service import run_coordinator_service
+    print("h11:", metadata.version("h11"))
+print("HTTPX:", metadata.version("httpx"))
+""", extra,
+    )
+    print(output, end="")
+    versions = dict(line.split(": ", 1) for line in output.splitlines())
+    assert Requirement("httpx>=0.28,<0.29").specifier.contains(versions["HTTPX"])
+    if httpx_mode == "minimum":
+        assert versions["HTTPX"] == "0.28.0"
+    if extra == "coordinator":
+        assert Requirement("h11>=0.16,<0.17").specifier.contains(versions["h11"])
+
+    for entry in ([str(cli)], [str(python), "-I", "-m", "pycompute_guard"]):
+        help_text = run(*entry, "coordinator", "--help")
+        assert all(command in help_text for command in (
+            "bootstrap", "serve", "status", "projects", "fence", "recover",
+        ))
+        for command in ("serve", "status"):
+            assert "usage:" in run(*entry, "coordinator", command, "--help").lower()

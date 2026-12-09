@@ -81,7 +81,7 @@ def test_rate_summary_separates_classes():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="local calibration CLI is POSIX-only")
-def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path):
+def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path, monkeypatch):
     """Small workloads, five independent fresh pools per profile; not a CPU target test."""
     output = tmp_path / "calibration"
     subprocess.run([sys.executable, "-m", "benchmarks.calibrate", "smoke", "--output", str(output)],
@@ -150,6 +150,35 @@ def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path):
                 item = inputs[name]
                 assert (arrival.workload_class, arrival.iterations, arrival.operand, arrival.payload_size, arrival.expected) == (
                     name, item.iterations, item.operand, item.payload_size, item.expected)
+    selection = options | {"profile": "mixed", "multiplier": .25}
+    with monkeypatch.context() as runtime:
+        runtime.setattr(ci.os, "sched_getaffinity", lambda _: {-999}, raising=False)
+        evidence = ci.audit_evidence(frozen, rates_path, **selection)
+        assert type(evidence) is ci.CalibrationEvidence
+        assert evidence.provenance["reference_certified"] is False
+        assert evidence.provenance["environment_controls_verified"] is False
+        with pytest.raises(ValueError, match="rate runtime environment mismatch"):
+            ci.require_runtime_match(evidence)
+        with pytest.raises(ValueError, match="rate runtime environment mismatch"):
+            ci.load(frozen, rates_path, **selection)
+    restored = ci.load(frozen, rates_path, **selection)
+    assert restored.provenance == evidence.provenance
+    assert restored.snapshots == evidence.snapshots
+    assert restored.rate == evidence.rate
+
+    # Rehash an incorrect raw worker observation: offline checks still reject it.
+    calls = output / "rates/primary/run-1/calls.jsonl"
+    original_calls = calls.read_bytes()
+    raw_calls = [json.loads(line) for line in original_calls.splitlines()]
+    completed = next(row for row in raw_calls if row["event"] == "complete")
+    completed["checksum"] += 1
+    calls.write_text("".join(json.dumps(row) + "\n" for row in raw_calls))
+    c.hash_evidence(rates_path.parent)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        ci.audit_evidence(frozen, rates_path, **selection)
+    calls.write_bytes(original_calls)
+    c.hash_evidence(rates_path.parent)
+
     for override in ({"smoke": False}, {"deployment": "compose"}, {"envelope": "primary"}):
         with pytest.raises(ValueError):
             ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **(options | override))
@@ -168,7 +197,9 @@ def test_smoke_real_spawn_all_profiles_and_frozen_evidence(tmp_path):
     c.write_json(rates_path.parent / "rates-result.json", rates)
     c.hash_evidence(rates_path.parent)
     with pytest.raises(ValueError, match="median mismatch"):
-        ci.load(frozen, rates_path, profile="mixed", multiplier=.25, **options)
+        ci.audit_evidence(frozen, rates_path, **selection)
+    with pytest.raises(ValueError, match="median mismatch"):
+        ci.load(frozen, rates_path, **selection)
     frozen.write_text("{}")
     with pytest.raises(ValueError, match="hash mismatch"):
         c.verify_frozen_evidence(frozen)

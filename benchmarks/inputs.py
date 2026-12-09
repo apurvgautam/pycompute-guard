@@ -135,7 +135,9 @@ def validate_rate_calls(path: Path, profile: str, inputs: dict[str, c.Input], or
 
 
 @dataclass(frozen=True)
-class CalibratedInputs:
+class CalibrationEvidence:
+    """Reconstructed indexed evidence; not a live runtime match or certification."""
+
     inputs: dict[str, c.Input]
     order: list[str]
     profile: str
@@ -147,9 +149,19 @@ class CalibratedInputs:
     snapshots: dict[str, bytes]
 
 
-def load(workloads: Path, rates: Path, *, profile: str, deployment: str,
-         envelope: str, multiplier: float, smoke: bool) -> CalibratedInputs:
-    """Reject incompatible stages, stale workload source, and rates not linked to this freeze."""
+@dataclass(frozen=True)
+class CalibratedInputs(CalibrationEvidence):
+    """Calibration evidence loaded with the original strict runtime match."""
+
+
+def audit_evidence(workloads: Path, rates: Path, *, profile: str, deployment: str,
+                   envelope: str, multiplier: float, smoke: bool) -> CalibrationEvidence:
+    """Reconstruct indexed raw calibration evidence offline.
+
+    The recorded process facts are not compared with this process. This does
+    not certify environment controls or qualify the evidence for live use.
+    Use load() for execution inputs.
+    """
     require(profile in c.PROFILES and deployment in DEPLOYMENTS and envelope in ENVELOPES
             and multiplier in MULTIPLIERS, "invalid calibrated block selection")
     require(workloads.name == "workloads.json" and rates.name == "rates.json", "expected original frozen filenames")
@@ -185,11 +197,6 @@ def load(workloads: Path, rates: Path, *, profile: str, deployment: str,
             and settings["repetitions"] == c.REPETITIONS and settings["warmup_seconds"] == warmup
             and settings["measurement_seconds"] == duration
             and manifest["source_hashes"]["benchmarks/workload.py"] == data["workload_source_sha256"], "rate manifest mismatch")
-    # These are observed process facts, not proof of an isolated app envelope.
-    affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
-    require(manifest["python"] == sys.version and manifest["platform"] == platform.platform()
-            and manifest["machine"] == platform.machine() and manifest["cpu_logical"] == os.cpu_count()
-            and manifest["process_affinity"] == affinity, "rate runtime environment mismatch")
     require(set(report["profiles"]) == set(c.PROFILES), "rate profiles incomplete")
     for name, result in report["profiles"].items():
         classes = {"short", "long"} if name == "mixed" else {name}
@@ -198,7 +205,8 @@ def load(workloads: Path, rates: Path, *, profile: str, deployment: str,
         for i in range(1, c.REPETITIONS + 1):
             directory = rates.parent / name / f"run-{i}"
             trial = read_json(directory / "summary.json")
-            require(f"{name}/run-{i}/calls.jsonl" in ri, "rate raw call evidence missing")
+            require(str((directory / "calls.jsonl").relative_to(rates.parent)) in ri,
+                    "rate raw call evidence missing")
             require(trial["profile"] == name and trial["valid"] is True and trial["invalid_reasons"] == []
                     and trial["slots"] == slots and trial["queue"] == 2 * slots
                     and trial["measurement_end_ns"] - trial["measurement_start_ns"] == round(duration * 1e9)
@@ -234,4 +242,24 @@ def load(workloads: Path, rates: Path, *, profile: str, deployment: str,
                  for stage, base, names in (("workload", workloads.parent, ("workloads.json", "manifest.json", "sha256.json")),
                                             ("rates", rates.parent, ("rates.json", "manifest.json", "sha256.json", "input-workloads.json", "input-manifest.json", "input-sha256.json")))
                  for name in names}
-    return CalibratedInputs(inputs, order, profile, r * multiplier, multiplier, slots, 2 * slots, provenance, snapshots)
+    return CalibrationEvidence(inputs, order, profile, r * multiplier, multiplier, slots, 2 * slots, provenance, snapshots)
+
+
+def require_runtime_match(evidence: CalibrationEvidence) -> None:
+    """Reject a mismatch with rate-calibration process facts; not isolation proof."""
+    observed = evidence.provenance["rate_observed_environment"]
+    affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
+    require(observed["python"] == sys.version and observed["platform"] == platform.platform()
+            and observed["machine"] == platform.machine() and observed["cpu_logical"] == os.cpu_count()
+            and observed["process_affinity"] == affinity, "rate runtime environment mismatch")
+
+
+def load(workloads: Path, rates: Path, *, profile: str, deployment: str,
+         envelope: str, multiplier: float, smoke: bool) -> CalibratedInputs:
+    """Recheck raw indexed evidence and require the original strict runtime match."""
+    evidence = audit_evidence(workloads, rates, profile=profile, deployment=deployment,
+                              envelope=envelope, multiplier=multiplier, smoke=smoke)
+    require_runtime_match(evidence)
+    return CalibratedInputs(evidence.inputs, evidence.order, evidence.profile, evidence.rate,
+                            evidence.multiplier, evidence.slots, evidence.queue,
+                            evidence.provenance, evidence.snapshots)

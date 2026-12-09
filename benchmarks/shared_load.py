@@ -264,8 +264,9 @@ def freeze_trace(output: Path, *, warmup: float, duration: float, seed: int, dis
     return manifest
 
 
-def load_trace(directory: Path) -> tuple[list[ProjectArrival], dict[str, Any]]:
-    """Reconstruct and validate the immutable schedule before contacting fixtures."""
+def _reconstruct_trace_evidence(directory: Path) -> tuple[
+        list[ProjectArrival], dict[str, Any], inputs.CalibrationEvidence | None]:
+    """Read and reconstruct indexed evidence, without checking live process facts."""
     inputs.verify_index(directory)
     manifest = inputs.read_json(directory / "manifest.json")
     _require(manifest["schema_version"] == 1 and manifest["reference_certified"] is False
@@ -279,12 +280,13 @@ def load_trace(directory: Path) -> tuple[list[ProjectArrival], dict[str, Any]]:
              and manifest["client_deadline_seconds"] == DEADLINE
              and manifest["client_retries"] is False, "client policy mismatch")
     provenance = manifest["calibration"]
+    frozen = None
     if not settings["smoke"]:
-        # Recheck original complete calibration evidence rather than trust a
-        # manifest field or an isolated rate summary to authorize non-smoke use.
-        frozen = inputs.load(Path(provenance["workloads_path"]), Path(provenance["rates_path"]),
-                             profile=settings["profile"], deployment=provenance["deployment"],
-                             envelope=provenance["envelope"], multiplier=provenance["rate_multiplier"], smoke=False)
+        # Original complete raw calibration evidence remains mandatory;
+        # snapshots or an isolated rate summary alone are insufficient.
+        frozen = inputs.audit_evidence(Path(provenance["workloads_path"]), Path(provenance["rates_path"]),
+                                       profile=settings["profile"], deployment=provenance["deployment"],
+                                       envelope=provenance["envelope"], multiplier=provenance["rate_multiplier"], smoke=False)
         _require(provenance == frozen.provenance and settings["rate"] == frozen.rate
                  and settings["mixed_order"] == frozen.order
                  and all(item == asdict(frozen.inputs[key]) for key, item in settings["workloads"].items())
@@ -296,6 +298,27 @@ def load_trace(directory: Path) -> tuple[list[ProjectArrival], dict[str, Any]]:
     else:
         _require(provenance == {"purpose": "bounded local synthetic smoke, not reference"},
                  "smoke provenance mismatch")
+    return trace, manifest, frozen
+
+
+def audit_trace_evidence(directory: Path) -> dict[str, Any]:
+    """Offline-only check of the indexed trace and its original calibration.
+
+    Return an evidence summary, not an executable schedule or permission to
+    send requests. Recorded environment facts remain unverified against the
+    current process. No isolation or reference certification is asserted.
+    """
+    _, manifest, _ = _reconstruct_trace_evidence(directory)
+    return {"trace_sha256": manifest["trace_sha256"], "arrival_count": manifest["arrival_count"],
+            "smoke": manifest["settings"]["smoke"], "runtime_match_verified": False,
+            "environment_controls_verified": False, "reference_certified": False}
+
+
+def load_trace(directory: Path) -> tuple[list[ProjectArrival], dict[str, Any]]:
+    """Reconstruct the schedule and require live context before contacting fixtures."""
+    trace, manifest, frozen = _reconstruct_trace_evidence(directory)
+    if frozen is not None:
+        inputs.require_runtime_match(frozen)
     return trace, manifest
 
 

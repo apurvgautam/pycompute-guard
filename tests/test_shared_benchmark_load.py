@@ -4,7 +4,13 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from contextlib import AsyncExitStack
+from dataclasses import asdict
 import json
+import os
+from pathlib import Path, PureWindowsPath
+import platform
+import random
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -17,6 +23,176 @@ def freeze(path, **overrides):
     settings = dict(warmup=1., duration=3., seed=712, distribution="equal", cap=32,
                     smoke=load.SmokeInputs(10, 2, 65536))
     return load.freeze_trace(path, **(settings | overrides))
+
+
+@pytest.fixture
+def synthetic_calibration(tmp_path):
+    """Fabricated, explicitly test-only raw rows exercising the non-smoke format.
+
+    No process pools, timing measurement, traffic, or environment certification.
+    All raw indexes, summaries, and cross-stage byte links are reconstructed
+    by production evidence validators rather than stubbed out.
+    """
+    workload, rates = (tmp_path / name for name in ("workload", "rates"))
+    workload.mkdir()
+    rates.mkdir()
+    source = {"benchmarks/workload.py": calibrate.sha(Path("benchmarks/workload.py"))}
+    seed = 712
+    first = random.Random(seed).choice(("short", "long"))
+    order = [first, "long" if first == "short" else "short"]
+    specs = {name: calibrate.spec(name, 10) for name in calibrate.TARGET_MS}
+    profiles = {}
+    with (workload / "cpu-samples.jsonl").open("w", encoding="utf-8") as stream:
+        for name, target in calibrate.TARGET_MS.items():
+            item = asdict(specs[name])
+            profiles[name] = {**item, "target_cpu_ms": target, "median_cpu_ms": float(target),
+                              "samples": calibrate.SAMPLES}
+            cpu = target * 1_000_000
+            for index in range(calibrate.SAMPLES):
+                start = index * 1_000_000_000
+                calibrate.write_row(stream, {"profile": name, "batch": "final", "index": index, **item,
+                                             "submitted_ns": start, "received_ns": start + cpu,
+                                             "pid": 11, "started_ns": start, "finished_ns": start + cpu,
+                                             "cpu_ns": cpu, "checksum": item["expected"]})
+    report = {"schema_version": 1, "smoke": False, "reference_certified": False, "valid": True,
+              "invalid_reasons": [], "payload_byte": 7, "workload_source_sha256": source["benchmarks/workload.py"],
+              "seed": seed, "mixed_alternating_order": order, "worker_pids": [11], "profiles": profiles}
+    for name in ("workloads.json", "workload-result.json"):
+        calibrate.write_json(workload / name, report)
+    calibrate.write_json(workload / "manifest.json", {"stage": "workload", "schema_version": 1,
+                         "settings": {"seed": seed, "samples": calibrate.SAMPLES}, "source_hashes": source})
+    calibrate.hash_evidence(workload)
+    for name in ("workloads.json", "manifest.json", "sha256.json"):
+        (rates / f"input-{name}").write_bytes((workload / name).read_bytes())
+    rate_profiles = {}
+    for profile in calibrate.PROFILES:
+        count = 540 if profile == "primary" else 180
+        for repetition in range(1, calibrate.REPETITIONS + 1):
+            trial = rates / profile / f"run-{repetition}"
+            trial.mkdir(parents=True)
+            measure_start = 60 * 10**9
+            counts = Counter()
+            with (trial / "calls.jsonl").open("w", encoding="utf-8") as stream:
+                def submit(index, name, start):
+                    calibrate.write_row(stream, {"id": index, "event": "submit", "class": name,
+                                                 "submitted_ns": start})
+
+                def complete(index, name, start, phase):
+                    cpu = calibrate.TARGET_MS[name] * 10**6
+                    calibrate.write_row(stream, {"id": index, "event": "complete", "class": name,
+                                                 "phase": phase, "pid": 11, "started_ns": start,
+                                                 "finished_ns": start + cpu, "received_ns": start + cpu,
+                                                 "cpu_ns": cpu, "checksum": specs[name].expected})
+
+                for index in range(3):
+                    submit(index, calibrate.class_for(profile, index, order), 0)
+                for index in range(3):
+                    complete(index, calibrate.class_for(profile, index, order), index * 10**9, "warmup")
+                for index in range(3, count + 3):
+                    start = measure_start + (index - 3) * (180 * 10**9 // count)
+                    name = calibrate.class_for(profile, index, order)
+                    submit(index, name, start)
+                    complete(index, name, start, "measure")
+                    counts[name] += 1
+            summary = {"profile": profile, "valid": True, "invalid_reasons": [],
+                       "slots": 1, "queue": 2, "peak_outstanding": 3,
+                       "submitted": count + 3, "retired": count + 3,
+                       "measurement_start_ns": measure_start, "measurement_end_ns": measure_start + 180 * 10**9,
+                       "warm_worker_pids": [11], "all_worker_pids": [11],
+                       "phase_completions": {"warmup": 3, "measure": count},
+                       **calibrate.rate_summary(counts, 180 * 10**9)}
+            calibrate.write_json(trial / "summary.json", summary)
+        rate_profiles[profile] = {"valid": True, "run_rates": [count / 180] * calibrate.REPETITIONS,
+                                  "median_saturated_rate": count / 180,
+                                  "median_rate_by_class": {k: v / 180 for k, v in counts.items()}}
+    rate_report = {"schema_version": 1, "reference_certified": False, "smoke": False,
+                   "valid": True, "invalid_reasons": [], "deployment": "native", "envelope": "constrained",
+                   "slots": 1, "queue": 2, "profiles": rate_profiles}
+    for name in ("rates.json", "rates-result.json"):
+        calibrate.write_json(rates / name, rate_report)
+    calibrate.write_json(rates / "manifest.json", {
+        "stage": "rates", "schema_version": 1, "reference_certified": False,
+        "settings": {"deployment": "native", "envelope": "constrained", "slots": 1, "queue": 2,
+                     "repetitions": calibrate.REPETITIONS, "warmup_seconds": 60., "measurement_seconds": 180.},
+        "source_hashes": source, "python": sys.version, "platform": platform.platform(),
+        "machine": platform.machine(), "cpu_logical": os.cpu_count(), "host_memory_bytes": None,
+        "process_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+    })
+    calibrate.hash_evidence(rates)
+    return workload / "workloads.json", rates / "rates.json"
+
+
+def test_calibration_audit_accepts_native_windows_index_keys(monkeypatch, synthetic_calibration):
+    workloads, rates = synthetic_calibration
+    relative_to = type(rates).relative_to
+
+    def windows_rate_relative_path(path, *args, **kwargs):
+        relative = relative_to(path, *args, **kwargs)
+        if args == (rates.parent,):
+            return PureWindowsPath(*relative.parts)
+        return relative
+
+    # Exercise the native Windows spelling of relative index keys on every
+    # platform, without replacing the real index hashing or verification.
+    with monkeypatch.context() as windows:
+        windows.setattr(type(rates), "relative_to", windows_rate_relative_path)
+        calibrate.hash_evidence(rates.parent)
+        index = inputs.verify_index(rates.parent)
+        assert r"primary\run-1\calls.jsonl" in index
+        assert "primary/run-1/calls.jsonl" not in index
+        audited = inputs.audit_evidence(workloads, rates, profile="primary", deployment="native",
+                                        envelope="constrained", multiplier=2., smoke=False)
+        assert audited.rate == 6.
+
+
+@pytest.mark.asyncio
+async def test_non_smoke_offline_audit_does_not_authorize_live_use(tmp_path, monkeypatch, synthetic_calibration):
+    workloads, rates = synthetic_calibration
+    directory, blocked, output = (tmp_path / name for name in ("trace", "blocked", "driver"))
+    options = dict(smoke=None, warmup=60., duration=180., cap=16, multiplier=2.,
+                   envelope="constrained", workloads=workloads, rates=rates)
+    manifest = freeze(directory, **options)
+    with monkeypatch.context() as runtime:
+        runtime.setattr(inputs.os, "sched_getaffinity", lambda _: {-999}, raising=False)
+
+        def no_transport(*args, **kwargs):
+            pytest.fail("trace audit or rejected replay must not create an HTTP transport")
+
+        runtime.setattr(load.httpx, "AsyncHTTPTransport", no_transport)
+        assert load.audit_trace_evidence(directory) == {
+            "trace_sha256": manifest["trace_sha256"], "arrival_count": manifest["arrival_count"],
+            "smoke": False, "runtime_match_verified": False, "environment_controls_verified": False,
+            "reference_certified": False,
+        }
+        with pytest.raises(ValueError, match="rate runtime environment mismatch"):
+            load.load_trace(directory)
+        with pytest.raises(ValueError, match="rate runtime environment mismatch"):
+            freeze(blocked, **options)
+        endpoints = dict(zip(load.PROJECTS, ("http://127.0.0.1:1234", "http://127.0.0.1:2345", "http://127.0.0.1:3456")))
+        with pytest.raises(ValueError, match="rate runtime environment mismatch"):
+            await load.run_traffic(endpoints, directory, output)
+        assert not blocked.exists() and not output.exists()
+    arrivals, restored = load.load_trace(directory)
+    assert restored == manifest and len(arrivals) == manifest["arrival_count"]
+
+    # Even a reindexed raw observation remains contradictory.
+    calls = rates.parent / "primary/run-1/calls.jsonl"
+    original = calls.read_bytes()
+    rows = [json.loads(line) for line in original.splitlines()]
+    next(row for row in rows if row["event"] == "complete")["checksum"] += 1
+    calls.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    calibrate.hash_evidence(rates.parent)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        load.audit_trace_evidence(directory)
+    calls.write_bytes(original)
+    calibrate.hash_evidence(rates.parent)
+
+    # An indexed but different frozen snapshot is also invalid.
+    snapshot = directory / "calibration/rates/manifest.json"
+    snapshot.write_bytes(snapshot.read_bytes() + b" ")
+    calibrate.hash_evidence(directory)
+    with pytest.raises(ValueError, match="calibration freeze mismatch"):
+        load.audit_trace_evidence(directory)
 
 
 def test_frozen_reproducibility_ratios_and_common_light(tmp_path):
@@ -90,8 +266,9 @@ def test_trace_hash_and_deterministic_recipe_both_checked(tmp_path):
     manifest["trace_sha256"] = load._sha(path)
     load._write(directory / "manifest.json", manifest)
     calibrate.hash_evidence(directory)
-    with pytest.raises(ValueError, match="deterministic recipe"):
-        load.load_trace(directory)
+    for reader in (load.load_trace, load.audit_trace_evidence):
+        with pytest.raises(ValueError, match="deterministic recipe"):
+            reader(directory)
 
 
 @pytest.mark.parametrize("candidate", [

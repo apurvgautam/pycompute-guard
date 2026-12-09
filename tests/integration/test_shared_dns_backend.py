@@ -13,9 +13,10 @@ are performed by the test itself. Its local UDP fixture serves one fixed
 synthetic hostname, only A records, within a finite test plan. Test only
 with synthetic credentials and ephemeral loopback TLS/SQLite service.
 
-This is a sequential private client witness, not a maximum-lane, hybrid,
-production backend latency, or native allocation bound. Samples are discrete
-and can miss transient libc descriptors/allocations.
+These are private client witnesses, not maximum guard worker/lane, hybrid,
+production backend latency, or native allocation bounds. Samples are discrete
+and can miss transient libc descriptors/allocations. The capacity case supplies
+the transport its enrolled lane limit; it does not test the guard state owner.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import version
@@ -43,7 +45,7 @@ from test_shared_dns_resources import _resources, _until
 
 from pycompute_guard._coordinator_client import AttemptKind, CoordinatorClient
 from pycompute_guard._coordinator_config import SharedConfig
-from pycompute_guard._coordinator_protocol import Listener, Operation, Result, build_request
+from pycompute_guard._coordinator_protocol import Listener, Operation, Result, WireError, build_request
 from pycompute_guard._coordinator_store import bootstrap_store
 from pycompute_guard.errors import LifecycleError
 
@@ -52,6 +54,9 @@ _HOST = "pcg-backend.invalid"
 _QUESTION = b"\x0bpcg-backend\x07invalid\0\0\x01\0\x01"
 _IPS = tuple(f"127.0.0.{i}" for i in range(1, 34))
 _PLAN_LIMIT = 6
+_CAPACITY_LANES = 64
+_CAPACITY_RESERVATIONS = _CAPACITY_LANES + 1
+_CAPACITY_PLANS = _CAPACITY_RESERVATIONS + 5
 
 
 def _require_isolated_dns():
@@ -106,14 +111,16 @@ class _Answer:
 class _LocalDns:
     """A closed, non-forwarding UDP fixture with no client or credential input."""
 
-    def __init__(self):
-        self.pending = queue.Queue(maxsize=1)
+    def __init__(self, *, capacity=False):
+        self.reservations = _CAPACITY_RESERVATIONS if capacity else 1
+        self.plan_limit = _CAPACITY_PLANS if capacity else _PLAN_LIMIT
+        self.pending = queue.Queue(maxsize=self.reservations)
         self.plans = []
         self.stop = threading.Event()
         self.error = None
 
     def prepare(self, count, *, hold=False):
-        assert len(self.plans) < _PLAN_LIMIT and count in (1, 32, 33)
+        assert len(self.plans) < self.plan_limit and count in (1, 32, 33)
         plan = _Answer(count)
         if not hold:
             plan.released.set()
@@ -123,7 +130,20 @@ class _LocalDns:
 
     def _serve(self, sock):
         try:
+            # Retain at most the fixture's fixed number of pending replies.
+            # Continue receiving while a held datagram awaits release so the
+            # separate available-lane call can settle independently.
+            held = []
             while not self.stop.is_set():
+                unreleased = []
+                for plan, response, peer, deadline in held:
+                    if plan.released.is_set():
+                        sock.sendto(response, peer)
+                        plan.sent.set()
+                    else:
+                        assert time.monotonic() < deadline, "bounded DNS fixture response hold expired"
+                        unreleased.append((plan, response, peer, deadline))
+                held = unreleased
                 try:
                     request, peer = sock.recvfrom(1232)
                 except TimeoutError:
@@ -140,7 +160,6 @@ class _LocalDns:
                 assert len(request) == end + 11 and request[-2:] == b"\0\0"
                 plan = self.pending.get_nowait()
                 plan.received.set()
-                assert plan.released.wait(4), "bounded DNS fixture response hold expired"
                 records = b"".join(
                     struct.pack("!HHHIH", 0xc00c, 1, 1, 0, 4) + socket.inet_aton(ip)
                     for ip in _IPS[:plan.count]
@@ -153,8 +172,8 @@ class _LocalDns:
                     + _QUESTION + records + opt
                 )
                 assert len(response) <= 1232
-                sock.sendto(response, peer)
-                plan.sent.set()
+                assert len(held) < self.reservations
+                held.append((plan, response, peer, time.monotonic() + 4))
         except BaseException as error:
             self.error = error
 
@@ -162,7 +181,7 @@ class _LocalDns:
     def running(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind(("127.0.0.1", 53))
-            sock.settimeout(.1)
+            sock.settimeout(.01)
             server = threading.Thread(target=self._serve, args=(sock,), name="fixture-local-dns")
             server.start()
             try:
@@ -178,8 +197,9 @@ class _LocalDns:
 
 
 @pytest.fixture
-def backend_service():
+def backend_service(request):
     _require_isolated_dns()
+    enrolled_lanes = getattr(request, "param", 8)
     fixture_type = service_fixture.LinuxCoordinatorServiceTests
     fixture = fixture_type()
     try:
@@ -197,7 +217,9 @@ def backend_service():
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         authorities = {kind: f"{_HOST}:{port}" for kind, port in fixture.ports.items()}
-        config = fixture.config = replace(fixture.config, transport=replace(
+        projects = tuple(replace(project, slots=(replace(project.slots[0], lanes=enrolled_lanes),))
+                         if project.id == "project-a" else project for project in fixture.config.projects)
+        config = fixture.config = replace(fixture.config, projects=projects, transport=replace(
             fixture.config.transport, tls_cert_file=str(fixture.root / "backend-server.pem"),
             **{f"{kind.value}_authorities": (authority,) for kind, authority in authorities.items()},
         ))
@@ -217,8 +239,9 @@ def backend_service():
 
 
 class _ObserveBackend:
-    def __init__(self, port):
-        self.port = port
+    def __init__(self, port, *, sample_lookup=True):
+        self.ports = {port} if isinstance(port, int) else set(port)
+        self.sample_lookup = sample_lookup
         self.started = []
         self.returned = []
         self.joins = []
@@ -237,19 +260,22 @@ class _ObserveBackend:
         )
 
         def observed_lookup(host, port, family, kind, protocol, flags):
-            assert (host, port, family, kind, protocol, flags) == (
-                _HOST, self.port, socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
+            assert port in self.ports
+            assert (host, family, kind, protocol, flags) == (
+                _HOST, socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
                 socket.AI_NUMERICSERV,
             )
             worker = threading.current_thread()
             assert worker.name == "pcg-coordinator-resolver" and not worker.daemon
             self.started.append(worker)
-            self.sample()
+            if self.sample_lookup:
+                self.sample()
             rows = lookup(host, port, family, kind, protocol, flags)
             assert len(rows) in (1, 32, 33)
             assert set(row[4] for row in rows) == {(ip, port) for ip in _IPS[:len(rows)]}
             self.returned.append((worker, len(rows), rows[0][4]))
-            self.sample()
+            if self.sample_lookup:
+                self.sample()
             return rows
 
         def observed_join(worker, *args, **kwargs):
@@ -262,7 +288,8 @@ class _ObserveBackend:
         def recorded(method):
             def observed_connect(sock, address):
                 worker, count, chosen = self.returned[-1]
-                assert sock.family == socket.AF_INET and address == chosen == ("127.0.0.1", self.port)
+                assert sock.family == socket.AF_INET and address == chosen
+                assert address[0] == "127.0.0.1" and address[1] in self.ports
                 assert worker in self.joins and not worker.is_alive() and count <= 32
                 self.connects.append(address)
                 self.sample()
@@ -436,4 +463,179 @@ async def test_actual_local_dns_cardinality_and_backend_hold(backend_service, re
         "dependencies": {name: version(name) for name in ("httpx", "httpcore", "anyio", "h11")},
         "refused_tcp": refusal, "cardinality_timeout_cancel_recovery": recovery,
         "backend_holds": holds,
+    }, sort_keys=True))
+
+
+@pytest.mark.parametrize("backend_service", [_CAPACITY_LANES], indirect=True)
+@pytest.mark.asyncio
+async def test_actual_local_dns_private_reservations(backend_service, record_property):
+    fixture, client = backend_service
+    lanes = next(slot.lanes for project in fixture.config.projects for slot in project.slots
+                 if slot.id == "slot-a")
+    assert lanes == _CAPACITY_LANES
+    domain = {"domain_id": fixture.config.domain_id}
+    lane_fields = {**domain, "generation": 1, "boot_nonce": "b" * 32, "seq": 1}
+    status = build_request(Operation.REGISTRATION_STATUS, domain)
+    read_requests = [build_request(Operation.READ, {**lane_fields, "lane": lane})
+                     for lane in range(1, lanes + 1)]
+
+    async def call(request):
+        dns.prepare(1)
+        attempt = client.attempt(request, lanes=lanes)
+        outcome = await attempt.run()
+        assert attempt.cleanup_joined and outcome.kind == AttemptKind.REPLY
+        assert isinstance(outcome.reply, Result)
+        return outcome.reply.fields
+
+    def assert_drained():
+        observer.sample()
+        current = observer.samples[-1]
+        assert (current.threads, current.fds, current.sockets) == (
+            baseline.threads, baseline.fds, baseline.sockets,
+        )
+        assert not client._active
+        assert len(observer.started) == len(observer.returned) == len(observer.joins)
+        assert set(observer.started) == set(observer.joins) == {
+            worker for worker, _, _ in observer.returned
+        }
+        assert len(set(observer.joins)) == len(observer.joins)
+        assert all(not worker.is_alive() for worker in observer.joins)
+
+    def assert_refused(requests):
+        # The client validates the supplied trusted enrollment bound and refuses
+        # duplicate lane/lifecycle reservations, rather than owning guard admission.
+        active = dict(client._active)
+        starts = len(observer.started)
+        for request in requests:
+            with pytest.raises(LifecycleError):
+                client.attempt(request, lanes=lanes)
+        with pytest.raises(WireError):
+            build_request(Operation.READ, {**lane_fields, "lane": lanes + 1})
+        assert client._active == active and len(observer.started) == starts
+
+    with _LocalDns(capacity=True).running() as dns:
+        process, stop, _, receiver, _ = fixture._start()
+        observer = _ObserveBackend(fixture.ports.values(), sample_lookup=False)
+        baseline = _resources()
+        async with asyncio.timeout(20):
+            with observer.installed():
+                registered = await call(build_request(Operation.REGISTER, {
+                    **domain, "expected_generation": 0, "boot_nonce": lane_fields["boot_nonce"],
+                }))
+                assert registered["status"] == "ACTIVE" and registered["lanes"] == lanes
+                assert registered["generation"] == lane_fields["generation"]
+                assert_drained()
+
+                # Saturate only the actual private transport reservation space:
+                # one numeric lane each and one lifecycle reservation. No real
+                # guard executor, jobs, parallel admissions, or load generator.
+                requests = [*read_requests, status]
+                plans = [dns.prepare(1, hold=True) for _ in requests]
+                attempts = [client.attempt(request, lanes=lanes) for request in requests]
+                assert set(client._active) == {*range(1, lanes + 1), None}
+                assert_refused(requests)
+                # No helper starts merely by reserving or refusing an attempt.
+                assert len(observer.started) == 1
+                assert not any(plan.received.is_set() for plan in plans)
+                runs = [asyncio.create_task(attempt.run()) for attempt in attempts]
+                try:
+                    await _until(lambda: all(plan.received.is_set() for plan in plans))
+                    workers = observer.started[1:]
+                    assert len(workers) == _CAPACITY_RESERVATIONS
+                    assert all(worker.is_alive() for worker in workers)
+                    assert len(observer.returned) == len(observer.joins) == len(observer.connects) == 1
+                    observer.sample()
+                    pending = observer.samples[-1]
+                    assert pending.threads == baseline.threads + _CAPACITY_RESERVATIONS
+                    assert pending.sockets >= baseline.sockets + _CAPACITY_RESERVATIONS
+
+                    await _until(lambda: all(attempt.outcome is not None for attempt in attempts))
+                    assert all(attempt.outcome.kind == AttemptKind.TIMEOUT for attempt in attempts)
+                    assert not any(plan.sent.is_set() for plan in plans)
+                    assert all(worker.is_alive() for worker in workers)
+                    assert not any(attempt.cleanup_joined for attempt in attempts)
+                    assert not any(run.done() for run in runs)
+                    assert len(observer.returned) == len(observer.joins) == len(observer.connects) == 1
+                    assert len(client._active) == _CAPACITY_RESERVATIONS
+                    assert_refused(requests)
+                    observer.sample()
+                finally:
+                    for plan in plans:
+                        plan.released.set()
+                    outcomes = await asyncio.gather(*runs, return_exceptions=True)
+                assert all(outcome.kind == AttemptKind.TIMEOUT for outcome in outcomes)
+                assert all(attempt.cleanup_joined for attempt in attempts)
+                await _until(lambda: all(plan.sent.is_set() for plan in plans))
+                assert len(observer.connects) == len(observer.tls) == 1
+                assert_drained()
+                assert len(observer.joins) == _CAPACITY_RESERVATIONS + 1
+
+                # Separate lower-occupancy wave: genuine settlement via an
+                # available lane while a lifecycle attempt remains in libc.
+                lane = {**lane_fields, "lane": lanes}
+                assert (await call(build_request(Operation.ACQUIRE, {
+                    **lane, "wait_ms": 0,
+                })))["state"] == "GRANTED"
+                assert_drained()
+                plan = dns.prepare(1, hold=True)
+                held = client.attempt(status, lanes=lanes)
+                run = asyncio.create_task(held.run())
+                try:
+                    await _until(plan.received.is_set)
+                    worker = observer.started[-1]
+                    run.cancel()
+                    await _until(lambda: held.outcome is not None)
+                    assert held.outcome.kind == AttemptKind.CANCELLED
+                    assert not held.cleanup_joined and not run.done() and worker.is_alive()
+                    assert_refused([status])
+                    assert (await call(build_request(Operation.COMPLETE, {
+                        **lane, "reason": "NOT_SUBMITTED",
+                    })))["state"] == "SETTLED"
+                    assert worker.is_alive() and not held.cleanup_joined and not run.done()
+                    assert not plan.sent.is_set() and worker not in observer.joins
+                    assert set(client._active) == {None}
+                    assert_refused([status])
+                    observer.sample()
+                finally:
+                    plan.released.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        await run
+                await _until(plan.sent.is_set)
+                assert held.cleanup_joined
+                assert_drained()
+                # The same lifecycle reservation can now be used with fresh
+                # DNS resolution and authenticated HTTPS to the real service.
+                assert (await call(status))["status"] == "ACTIVE"
+                assert_drained()
+                assert observer.connects == [("127.0.0.1", fixture.ports[kind])
+                                            for kind in (Listener.OBSERVE, Listener.ACQUIRE,
+                                                         Listener.SETTLEMENT, Listener.OBSERVE)]
+                assert len(observer.tls) == 4
+
+        assert len(dns.plans) == _CAPACITY_PLANS == len(observer.joins)
+        assert all(count == 1 for _, count, _ in observer.returned)
+        peak = {name: max(getattr(sample, name) for sample in observer.samples)
+                for name in asdict(baseline)}
+        assert peak["threads"] == baseline.threads + _CAPACITY_RESERVATIONS
+        assert baseline.fds < peak["fds"] <= baseline.fds + _CAPACITY_RESERVATIONS + 5
+        assert baseline.sockets < peak["sockets"] <= baseline.sockets + _CAPACITY_RESERVATIONS + 5
+        # Loose regression ceilings, not certification of native allocations.
+        assert peak["rss_kib"] <= baseline.rss_kib + 64 * 1024
+        assert peak["hwm_kib"] <= baseline.hwm_kib + 64 * 1024
+        stop.set()
+        fixture._report(process, receiver, "stopped")
+
+    record_property("native_dns_private_reservation_witness", json.dumps({
+        "scope": "private transport only; authoritative 64-lane enrollment supplied by fixture; "
+                 "loopback-only DNS, no actual guard workers; discrete own-process resource samples",
+        "platform": platform.platform(), "libc": platform.libc_ver(),
+        "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,
+        "dependencies": {name: version(name) for name in ("httpx", "httpcore", "anyio", "h11")},
+        "enrolled_lanes": lanes, "saturated_reservations": _CAPACITY_RESERVATIONS,
+        "logical_timeouts_before_physical_join": _CAPACITY_RESERVATIONS,
+        "baseline": asdict(baseline), "sampled_peaks": peak, "full_pending": asdict(pending),
+        "last": asdict(observer.samples[-1]), "samples": len(observer.samples),
+        "physical_joins": len(observer.joins), "numeric_connects": len(observer.connects),
+        "verified_hostname_tls_calls": len(observer.tls),
+        "independent_settlement": "SETTLED while lifecycle DNS still held",
     }, sort_keys=True))

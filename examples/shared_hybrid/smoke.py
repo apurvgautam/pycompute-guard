@@ -13,10 +13,10 @@ import subprocess
 import sys
 import time
 
-from provision import bridge_values, check_directory, provision
+from provision import bridge_values, check_directory, provision, require_native_linux
 
 
-APP = Path(__file__).resolve().parents[1] / "shared_native" / "app.py"
+APP = Path(__file__).parent.parent / "shared_native" / "app.py"
 CLI = [sys.executable, "-m", "pycompute_guard", "coordinator"]
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 DOCKER_ENV = {key: value for key, value in os.environ.items()
@@ -56,7 +56,8 @@ def require(condition: bool, message: str) -> None:
 
 
 def preflight(subnet: str) -> None:
-    require(sys.platform == "linux" and os.geteuid() != 0,
+    require_native_linux()
+    require(os.geteuid() != 0,
             "Require non-root native Linux (not Docker Desktop)")
     info = json.loads(docker("info", "--format", "{{json .}}"))
     require(info["OSType"] == "linux" and info["KernelVersion"] == os.uname().release
@@ -365,6 +366,11 @@ def main() -> int:
     parser.add_argument("--ports", type=int, nargs=3, default=(8743, 8744, 8745),
                         metavar=("ACQUIRE", "OBSERVE", "SETTLEMENT"))
     args = parser.parse_args()
+    try:
+        require_native_linux()
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     os.umask(0o077)
     try:
         subnet, gateway = bridge_values(args.subnet, args.gateway)

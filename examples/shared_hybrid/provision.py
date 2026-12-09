@@ -8,9 +8,24 @@ from pathlib import Path
 import secrets
 import stat
 import subprocess
+import sys
 
 
 _PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+def require_native_linux() -> None:
+    """Reject known unsupported hosts before inspecting fixture paths or Docker."""
+    if sys.platform != "linux":
+        raise RuntimeError("Require native Linux; non-Linux and WSL are unsupported")
+    try:
+        kernel = os.uname()
+    except OSError:
+        raise RuntimeError("Cannot verify native Linux kernel") from None
+    if ("microsoft" in kernel.release.lower() or "microsoft" in kernel.version.lower()
+            or "wsl" in kernel.release.lower() or "wsl" in kernel.version.lower()
+            or "WSL_INTEROP" in os.environ or "WSL_DISTRO_NAME" in os.environ):
+        raise RuntimeError("Require native Linux; non-Linux and WSL are unsupported")
 
 
 def bridge_values(subnet: str, gateway: str) -> tuple[str, str]:
@@ -25,6 +40,7 @@ def bridge_values(subnet: str, gateway: str) -> tuple[str, str]:
 
 
 def check_directory(root: Path) -> None:
+    require_native_linux()
     if (os.geteuid() == 0 or not root.is_absolute() or root != root.resolve()
             or any(char in str(root) for char in (",", "\n", "\r", '"'))):
         raise ValueError("Require non-root receiver and a canonical absolute path")
@@ -52,6 +68,7 @@ def write_json(path: Path, value: object) -> None:
 
 
 def provision(root: Path, subnet: str, gateway: str, ports: tuple[int, int, int]) -> None:
+    require_native_linux()
     _, gateway = bridge_values(subnet, gateway)
     if len(set(ports)) != 3 or any(not 1024 <= p <= 65535 for p in ports):
         raise ValueError("Require three distinct unprivileged ports")

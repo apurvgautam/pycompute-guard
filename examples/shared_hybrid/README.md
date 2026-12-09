@@ -24,6 +24,10 @@ supporting private cgroup/PID namespaces, BuildKit, Python 3.11+, OpenSSL
 (with `req -addext` and IP SAN verification support), and iproute2 (`ip` and
 `ss`). Docker Desktop, a remote daemon, rootless Docker, macOS, and WSL/other
 nonvalidated network/storage setups are **not** within this walkthrough.
+The scripts reject non-Linux hosts and known WSL markers in the local kernel
+release/version or WSL environment. These markers can be absent or altered, so
+passing this check does not establish that the host is native Linux or certify
+its network, storage, or isolation.
 The native coordinator needs a suitable protected local filesystem and at
 least 256 MiB reserved for ledger state. Allow enough CPU and memory for
 both apps, workers, container overhead, and coordinator. Use a disposable

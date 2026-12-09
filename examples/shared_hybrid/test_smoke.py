@@ -9,10 +9,14 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from provision import bridge_values, check_directory, provision
+import smoke
+from provision import bridge_values, check_directory, provision, require_native_linux
 from smoke import object_id, verify_workload
 
 
@@ -48,7 +52,30 @@ class OfflineTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_workload(bad, "native")
 
-    @unittest.skipUnless(os.geteuid() != 0 and shutil.which("openssl"), "non-root and OpenSSL required")
+    def test_platform_refusal_before_side_effects(self):
+        native = SimpleNamespace(release="6.1.0", version="#1 Linux")
+        cases = (("darwin", native, {}),
+                 ("linux", SimpleNamespace(release="5.15.90.1-microsoft-standard-WSL2", version="#1"), {}),
+                 ("linux", SimpleNamespace(release="6.1", version="#1 Microsoft"), {}),
+                 ("linux", native, {"WSL_INTEROP": "/run/WSL/1_interop"}),
+                 ("linux", native, {"WSL_DISTRO_NAME": "Ubuntu"}))
+        for platform, kernel, env in cases:
+            with self.subTest(platform=platform, kernel=kernel, env=env):
+                with mock.patch("sys.platform", platform), mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch("os.uname", return_value=kernel), \
+                     mock.patch("os.geteuid", side_effect=AssertionError("geteuid called")), \
+                     mock.patch("pathlib.Path.resolve", side_effect=AssertionError("path inspected")), \
+                     mock.patch("subprocess.run", side_effect=AssertionError("command run")):
+                    for call in (lambda: check_directory(Path("/fixture")),
+                                 lambda: provision(Path("/fixture"), "172.29.240.0/28", "172.29.240.1", (8743, 8744, 8745)),
+                                 lambda: smoke.preflight("172.29.240.0/28")):
+                        with self.assertRaisesRegex(RuntimeError, "native Linux"):
+                            call()
+        with mock.patch("sys.platform", "linux"), mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("os.uname", return_value=native):
+            require_native_linux()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0 and shutil.which("openssl"), "native Linux non-root and OpenSSL required")
     def test_fresh_provisioning(self):
         # The temporary fixture contains *no bootstrapped ledger* and is never
         # served or mounted. Remove it after offline schema/cert checks only.

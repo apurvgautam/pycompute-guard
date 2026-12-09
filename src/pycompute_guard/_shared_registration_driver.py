@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Protocol
 
 from ._coordinator_protocol import ErrorCode, Operation, Request, Result, build_result
@@ -19,6 +20,15 @@ from .errors import UnavailableError
 _RPC_SECONDS = 2.0
 _RETRY_SECONDS = 0.1
 _MAX_RETRY_SECONDS = 1.0
+
+
+class StatusOutcome(StrEnum):
+    ACTIVE = "ACTIVE"
+    TRANSIENT = "TRANSIENT"
+    PERMANENT = "PERMANENT"
+
+
+_StatusNotification = tuple[object, Callable[[object, StatusOutcome], None]]
 
 
 class _RegistrationRpc(Protocol):
@@ -48,6 +58,11 @@ class _RegistrationDriver:
         self._retry = _RETRY_SECONDS
         self._started = False
         self._proved_close = False
+        self._ready_once = False
+        self._runtime_pending: _StatusNotification | None = None
+        self._runtime_attempt: _StatusNotification | None = None
+        self._runtime_uncertain = False
+        self._runtime_permanent = False
 
     async def start(self) -> Result:
         """Obtain this incarnation's registration evidence, not admission authority.
@@ -63,14 +78,59 @@ class _RegistrationDriver:
         while not self.registration.closing:
             if self.registration.registration_active:
                 assert self._receipt is not None
+                self._ready_once = True
                 return self._receipt
             self._changed.clear()
             await self._changed.wait()
         raise UnavailableError("Shared registration unavailable")
 
+    def request_reconciliation(
+        self, epoch: object, notify: Callable[[object, StatusOutcome], None],
+    ) -> None:
+        """Request current-incarnation STATUS on the existing lifecycle lane.
+
+        Called only by the owner after successful startup. An epoch change
+        invalidates a previous ACTIVE observation even if its attempt still
+        owns cleanup. The latest epoch wins; it does not allocate a queue,
+        displace an attempt, or bypass uncertainty backoff. Notifications run
+        synchronously on the owner, which may rotate the epoch immediately.
+        ACTIVE requires a timely compatible reply *and* positive physical
+        join for exactly that epoch. Uncertainty and permanent incompatibility
+        instead invalidate the latest evidence, irrespective of attempt epoch.
+        """
+        assert self._ready_once
+        if self.registration.closing:
+            return
+        pending = self._runtime_pending
+        if pending is not None and pending[0] is epoch:
+            return
+        self._runtime_pending = (epoch, notify)
+        self.registration.require_status()
+        self._drive()
+
+    def _notify_status(self, outcome: StatusOutcome) -> None:
+        pending = self._runtime_pending
+        if pending is not None:
+            epoch, notify = pending
+            notify(epoch, outcome)
+
+    def _runtime_failure(self) -> None:
+        if not self._runtime_permanent:
+            self._runtime_permanent = True
+            self._notify_status(StatusOutcome.PERMANENT)
+            self._runtime_pending = None
+
+    def _runtime_uncertainty(self) -> None:
+        if (not self._runtime_uncertain and self._runtime_pending is not None
+                and not self.registration.closing):
+            self._runtime_uncertain = True
+            self.registration.require_status()
+            self._notify_status(StatusOutcome.TRANSIENT)
+
     def begin_close(self) -> None:
         """Stop startup readiness immediately, without joining any owned I/O."""
         already_closing = self.registration.closing
+        self._runtime_pending = None
         self.registration.begin_close()
         self._receipt = None
         if not already_closing and self._attempt is None:
@@ -128,6 +188,11 @@ class _RegistrationDriver:
         if request is None:
             return
         self._attempt = request
+        self._runtime_attempt = self._runtime_pending if not self.registration.closing else None
+        self._runtime_uncertain = False
+        self._runtime_permanent = False
+        if self._runtime_attempt is not None:
+            assert request.operation == Operation.REGISTRATION_STATUS
         self._applied = False
         self._reply = None
         self._deadline = self._loop.time() + _RPC_SECONDS
@@ -143,7 +208,14 @@ class _RegistrationDriver:
         self._applied = True
         self._reply = reply
         self.registration.apply(request, reply)
-        if (not self.registration.closing
+        if self._runtime_attempt is not None:
+            if self.registration.closing:
+                # This includes an authoritative same-incarnation FENCE,
+                # which permits evidence-backed CLOSE but not more STATUS.
+                self._runtime_failure()
+            elif not isinstance(reply, Result):
+                self._runtime_uncertainty()
+        elif (not self.registration.closing
                 and not isinstance(reply, Result)
                 and (request.operation == Operation.REGISTRATION_STATUS or reply == ErrorCode.RATE_LIMITED)):
             # Startup cannot wait endlessly for an inaccessible coordinator.
@@ -167,7 +239,11 @@ class _RegistrationDriver:
         # An overdue physical cleanup cannot establish startup readiness,
         # even if the logical reply was timely. Preserve the attempt and
         # continue waiting; a confirmed join can then reconcile/close it.
-        if not self.registration.closing:
+        if self._runtime_attempt is not None:
+            # A timely ACTIVE reply cannot survive an overdue physical
+            # cleanup, but ordinary uncertainty does not end the lifecycle.
+            self._runtime_uncertainty()
+        elif not self.registration.closing:
             self.begin_close()
 
     def _joined(self, request: Request, task: asyncio.Task[bool]) -> None:
@@ -187,18 +263,41 @@ class _RegistrationDriver:
         if not joined:
             # Retain the poisoned reservation; not even a valid reply is
             # sufficient to assume physical cleanup completed.
+            if self._runtime_attempt is not None:
+                self._runtime_failure()
+                self._runtime_attempt = None
             self._changed.set()
             return
         self._attempt = None
         reply = self._reply
         self._reply = None
-        if self.registration.registration_active:
+        runtime_attempt = self._runtime_attempt
+        self._runtime_attempt = None
+        if runtime_attempt is not None:
+            if self.registration.closing:
+                # An explicit close disarms runtime retries immediately.
+                # An authoritative fence may also allow exact CLOSE once the
+                # owner independently supplies the irreversible local proof.
+                self._drive()
+            elif self._runtime_uncertain:
+                self._backoff()
+            else:
+                self._retry = _RETRY_SECONDS
+                if (self.registration.registration_active
+                        and runtime_attempt is self._runtime_pending):
+                    self._notify_status(StatusOutcome.ACTIVE)
+                else:
+                    # A newer epoch invalidated the old STATUS, before or
+                    # after logical receipt. Only a new joined STATUS counts.
+                    self._drive()
+        elif self.registration.registration_active:
             # The lifecycle checked trusted enrollment, pinned predecessor,
             # exact nonce/CAS, generation, lanes and ACTIVE plus joined.
             # A recovered own-identity STATUS is equivalent evidence for the
             # fresh lanes, because no application submission has occurred.
             assert isinstance(reply, Result)
             self._receipt = build_result(Operation.REGISTER, reply.fields)
+            self._retry = _RETRY_SECONDS
         elif isinstance(reply, Result):
             self._retry = _RETRY_SECONDS
             self._drive()
@@ -207,10 +306,13 @@ class _RegistrationDriver:
               and (not self.registration.closing or self._proved_close)):
             # Bound uncertainty retries and jitter their spacing. A valid
             # authoritative result resets the backoff; no missed retry backlog.
-            delay = min(_MAX_RETRY_SECONDS, self._retry * random.uniform(1.0, 1.25))
-            self._retry = min(_MAX_RETRY_SECONDS, self._retry * 2)
-            self._schedule(self._loop.time() + delay, self._retry_due)
+            self._backoff()
         self._changed.set()
+
+    def _backoff(self) -> None:
+        delay = min(_MAX_RETRY_SECONDS, self._retry * random.uniform(1.0, 1.25))
+        self._retry = min(_MAX_RETRY_SECONDS, self._retry * 2)
+        self._schedule(self._loop.time() + delay, self._retry_due)
 
     def _retry_due(self) -> None:
         self._drive()

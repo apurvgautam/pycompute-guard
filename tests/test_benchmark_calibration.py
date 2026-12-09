@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import PureWindowsPath
 from statistics import median
 import subprocess
 import sys
@@ -15,6 +16,28 @@ from benchmarks import calibrate as c
 from benchmarks import inputs as ci
 from benchmarks.run import make_trace
 from benchmarks.workload import checksum
+
+
+def test_metadata_uses_canonical_source_paths_on_windows(monkeypatch):
+    windows_paths = [PureWindowsPath("benchmarks", name) for name in ("workload.py", "calibrate.py")]
+
+    class WindowsBenchmarkDirectory:
+        def glob(self, pattern):
+            assert pattern == "*.py"
+            return windows_paths
+
+    def benchmark_directory(path):
+        assert path == "benchmarks"
+        return WindowsBenchmarkDirectory()
+
+    digests = {path: hashlib.sha256(path.name.encode()).hexdigest() for path in windows_paths}
+    monkeypatch.setattr(c, "Path", benchmark_directory)
+    monkeypatch.setattr(c, "sha", digests.__getitem__)
+    manifest = c.metadata("workload", False)
+    assert manifest["source_hashes"] == {
+        "benchmarks/calibrate.py": digests[windows_paths[1]],
+        "benchmarks/workload.py": digests[windows_paths[0]],
+    }
 
 
 def test_frozen_input_and_mixed_alternation():

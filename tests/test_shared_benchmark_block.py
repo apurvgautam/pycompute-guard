@@ -148,7 +148,7 @@ def test_six_ordered_requested_modes_share_one_trace(tmp_path, recipe, deploymen
     assert {p: p.read_bytes() for p in directory.iterdir()} == before
     assert (output / "plan.json").read_bytes() == before[directory / "plan.json"]
     assert (output / "plan-sha256.json").read_bytes() == before[directory / "sha256.json"]
-    assert inputs.verify_index(output)["trace/trace.json"] == manifest["trace_sha256"]
+    assert inputs.verify_index(output)[str(Path("trace") / "trace.json")] == manifest["trace_sha256"]
     assert [r["position"] for r in manifest["runs"]] == list(range(1, 7))
     ordered = [r["mode_settings_requested"]["mode"] for r in manifest["runs"]]
     assert ordered == selected["mode_order"]
@@ -319,7 +319,7 @@ def test_linked_preflight_and_cli_success(tmp_path, recipe):
            "--cap", str(settings["cap"]), "--output", str(output)]
     result = subprocess.run(cmd, capture_output=True, check=True)
     assert json.loads(result.stdout)["executed"] is False
-    assert inputs.verify_index(output)["trace/trace.json"] == json.loads(result.stdout)["trace_sha256"]
+    assert inputs.verify_index(output)[str(Path("trace") / "trace.json")] == json.loads(result.stdout)["trace_sha256"]
     assert subprocess.run(cmd, capture_output=True).returncode == 2
     c.write_json(preflight / "preflight.json", {
         "requested_deployment_not_verified": "native", "requested_envelope": "primary",

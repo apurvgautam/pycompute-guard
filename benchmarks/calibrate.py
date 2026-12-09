@@ -132,7 +132,8 @@ def metadata(command: str, smoke: bool, **settings: Any) -> dict[str, Any]:
         "process_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "git_head": git("rev-parse", "HEAD"), "git_status": git("status", "--porcelain"),
         "dependencies": {d.metadata["Name"]: d.version for d in importlib.metadata.distributions()},
-        "source_hashes": {str(p): sha(p) for p in sorted(Path("benchmarks").glob("*.py"))},
+        # Source identifiers are canonical repository paths (not evidence index keys).
+        "source_hashes": {p.as_posix(): sha(p) for p in sorted(Path("benchmarks").glob("*.py"))},
         "thread_environment": THREAD_ENV, "environment_controls_verified": False,
     }
 

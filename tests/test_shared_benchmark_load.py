@@ -366,10 +366,17 @@ async def test_sleep_until_rechecks_early_timer_wakeup(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad_checksum,redirect", [(False, False), (True, False), (False, True)])
-async def test_local_driver_complete_accounting_and_no_redirect(tmp_path, bad_checksum, redirect):
+async def test_local_driver_complete_accounting_and_no_redirect(tmp_path, monkeypatch, bad_checksum, redirect):
     directory, output = tmp_path / "trace", tmp_path / "driver"
-    freeze(directory, warmup=0., duration=.4, cap=16)
+    # This is an outcome/accounting contract, not a generator timing test.
+    # Keep four arrivals of each kind, but give the real socket fixture
+    # headroom on coarse or loaded event loops. Seed 1 places the last
+    # arrival half a second before the frozen window ends.
+    monkeypatch.setattr(load, "LIGHT_RATE", 1.)
+    freeze(directory, warmup=0., duration=4., seed=1, cap=16,
+           smoke=load.SmokeInputs(1., 2, 65536))
     arrivals, _ = load.load_trace(directory)
+    assert max(a.offset for a in arrivals) == 3.5
     async with AsyncExitStack() as stack:
         endpoints, seen, errors = await local_fixtures(stack, arrivals, bad_checksum=bad_checksum, redirect=redirect)
         summary = await load.run_traffic(endpoints, directory, output)
@@ -388,6 +395,47 @@ async def test_local_driver_complete_accounting_and_no_redirect(tmp_path, bad_ch
     else:
         assert counts["correct_success"] == 8
         assert all(r["observed_checksum"] == r["expected"] for r in rows if r["kind"] == "compute")
+    assert set(inputs.verify_index(output)) == {"manifest.json", "requests.jsonl", "summary.json"}
+
+
+@pytest.mark.asyncio
+async def test_elapsed_schedule_window_accounts_for_every_unsent(tmp_path, monkeypatch):
+    directory, output = tmp_path / "trace", tmp_path / "driver"
+    duration = .4
+    freeze(directory, warmup=0., duration=duration, cap=16)
+    arrivals, _ = load.load_trace(directory)
+    real_sleep_until = load._sleep_until
+    first = True
+
+    async def stall_first_arrival(loop, due):
+        nonlocal first
+        if first:
+            first = False
+            # Force the first dispatch to resume after the whole window,
+            # without changing the driver's clock or safety policy.
+            await real_sleep_until(loop, due + duration)
+        else:
+            await real_sleep_until(loop, due)
+
+    monkeypatch.setattr(load, "_sleep_until", stall_first_arrival)
+    async with AsyncExitStack() as stack:
+        endpoints, seen, errors = await local_fixtures(stack, arrivals)
+        summary = await load.run_traffic(endpoints, directory, output)
+    assert not errors and not seen
+    rows = [json.loads(line) for line in (output / "requests.jsonl").read_bytes().splitlines()]
+    assert len(rows) == len(arrivals) == 8
+    assert {r["id"] for r in rows} == {a.id for a in arrivals}
+    assert all(r["actual_send_monotonic"] is None and r["status"] is None
+               and r["observed_checksum"] is None
+               and r["outcome"] == "unsent_safety_cap" and r["error"] == "schedule_window_elapsed"
+               and r["planned_monotonic"] < summary["measurement_end"] <= r["terminal_monotonic"]
+               for r in rows)
+    counts = summary["all_arrivals"]
+    assert counts["offered"] == counts["unsent"] == counts["outcomes"]["unsent_safety_cap"] == 8
+    assert counts["sent"] == summary["peak_outstanding_plus_unresolved"] == 0
+    assert counts["planned_misses"] == 8
+    assert not summary["valid_client_observation"]
+    assert "safety_cap_or_schedule_elapsed" in summary["invalid_reasons"]
     assert set(inputs.verify_index(output)) == {"manifest.json", "requests.jsonl", "summary.json"}
 
 

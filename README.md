@@ -111,8 +111,11 @@ provided native Linux, Compose or native/container hybrid topologies.
 These examples are not production certification. No hard OS resource
 enforcement, reference benchmark performance, optimality, multi-host
 coordination or multi-server-worker support is claimed.
-The guide records the scoped evidence and deferred certification gates; the
-checkout-only scope record is `docs/design/09-shared-functional-release-scope.md`.
+The guide records the scoped evidence and deferred production-scale
+reference certification and performance gates. The
+[functional release scope](docs/design/09-shared-functional-release-scope.md)
+is included in the candidate source distribution (not the wheel); required
+functional deployment (C10) and DNS safety verification are not deferred.
 
 ## Resource inspection
 

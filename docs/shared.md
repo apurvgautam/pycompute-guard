@@ -6,8 +6,10 @@ and its candidate artifacts, not a published tag or release. A tag and
 publication require separate D-08 approval of the exact verified source
 and artifacts; PyPI remains deferred. The narrow functional-release scope
 does not establish that Phase 2's production-scale gates have passed. See
-`docs/design/09-shared-functional-release-scope.md` in the source checkout
-for the functional gate and deferred certification requirements.
+the [functional release scope](design/09-shared-functional-release-scope.md),
+provided in the checkout and candidate source distribution (not the wheel),
+for the mandatory functional gate and deferred reference certification
+requirements.
 
 ## Choose and provision the deployment
 
@@ -332,12 +334,16 @@ shared admission. Candidate observations separately include:
 No general Docker, cgroup v1/v2 resource applicability, bare-host
 containment, arbitrary rollback detection, power-loss durability or
 multi-host/multi-server-worker certification follows from these observations.
-The original Phase 1 reference and full Phase 2 deployment and six-condition
-benchmark certification remain unpassed. Production-scale reference gates
-are deferred from the narrow functional-release scope, not replaced by
-these observations or waived for later reference certification. Functional
-correctness, security, reconciliation, and deployment checks remain required
-under the narrowed scope.
+The original Phase 1 reference and Phase 2 production-scale reference
+deployment certification and six-condition benchmark gates remain unpassed.
+These reference certification and performance gates are deferred from the
+narrow functional-release scope, not replaced by these observations or waived
+for later reference certification. Functional correctness, security,
+reconciliation, the required C10 actual deployment/operator workflow and
+DNS safety verification remain mandatory under the narrowed scope. Only DNS
+numerical reference overhead measurements are deferred; actual supported
+deployment DNS evidence and functional lifecycle, outage and recovery checks
+remain required.
 See the [validation roadmap](design/06-validation-roadmap.md) for the original
 quantitative protocol. There is no measured reference throughput, latency,
 fairness, recovery-duration, overhead, optimality or hard OS resource

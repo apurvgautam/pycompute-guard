@@ -20,8 +20,9 @@ PyPI publication is deferred.
   replacement registration. Recovery requires independently verified
   containment of the exact affected generation and charged set.
 - Synthetic native Linux, Compose and hybrid examples and an
-  [operator guide](docs/shared.md), included as reviewed static files in
-  source distributions (not wheels).
+  [operator guide](docs/shared.md) and
+  [functional release scope](docs/design/09-shared-functional-release-scope.md),
+  included as reviewed static files in source distributions (not wheels).
 
 **Candidate limitations:** shared mode coordinates only conforming enrolled
 work; it neither enforces hard OS resource limits nor guarantees hard
@@ -30,8 +31,10 @@ coordination, adaptive policies, or official multi-server-worker support.
 The narrow Linux functional scope covers the provided native Linux, Compose
 and native/container hybrid topologies on one trusted host and one budget
 domain; scoped smoke observations are described in the operator guide.
-Full deployment and production-scale reference certification/performance
-gates, including numerical optimality claims, remain deferred and unpassed.
+Production-scale reference deployment certification and numerical
+performance gates, including optimality claims, remain deferred and unpassed.
+Required functional deployment (C10) and DNS safety verification remain
+mandatory for release acceptance.
 Version 0.2.0 identifies this unpublished candidate only; a tag and publication
 require separate D-08 approval of the exact verified artifact set. The published
 standalone MVP support boundaries below are unchanged; PyPI remains deferred.

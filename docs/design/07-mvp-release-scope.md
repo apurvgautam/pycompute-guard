@@ -192,6 +192,12 @@ separately, without treating it as accepted or authorizing
 infrastructure provisioning. Subsequent phase implementation remains
 subject to its normal scope and approval process.
 
+The later approved [09 amendment](09-shared-functional-release-scope.md)
+creates a release-only exception to the requirement to complete the
+reference certification before v0.2.0 P2-G; the original reference
+protocol and all later gates remain unchanged and unpassed. The
+standalone functional requirements of §2 are unchanged.
+
 ## 4. Release authorization and status
 
 P1-G remains incomplete until all narrowed MVP checks in §2 and the

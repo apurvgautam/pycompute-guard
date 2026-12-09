@@ -12,9 +12,22 @@ are descriptive. The original live resource certification matrix,
 reference environment, protocol, lane definitions and quantitative
 Phase 1 benchmark criteria below remain intact as a separate future
 certification/research track, **not passed or waived as certifications**.
-No Phase 2–5 thresholds have changed; complete the deferred reference
-certification before P2-G and reliance on that baseline. D-08 remains
-separate before publication.
+No reference thresholds have changed. The later Phase 2 release
+amendment below supersedes only the timing of the P2-G reference
+prerequisite; complete the deferred certification before reliance on
+that baseline. D-08 remains separate before publication.
+
+**Phase 2 release amendment (2026-12-09):** The approved
+[v0.2.0 shared functional release scope](09-shared-functional-release-scope.md)
+controls the Phase 2 release gate. The original Phase 1 and Phase 2
+reference protocols and quantitative certification gates below remain
+unpassed, separately deferred for this release only. Functional C01–C10
+correctness, C12 local sustained reliability/recovery, C11 descriptive
+observations/tool integrity, exact-candidate CI, artifacts and independent
+audit remain mandatory. Full reference C11, benchmark fairness and the
+original reference environment and numerical requirements are not passed
+by local smoke. All later-phase gates remain unchanged; the required
+baselines must be established before reliance. D-08 is separate.
 
 ## 1. Scope and dependency order (17)
 
@@ -24,8 +37,8 @@ One application process per budget in standalone; a shared single-host coordinat
 | --- | --- | --- |
 | 0 / design | P0-01 and P0-03 accepted design inputs → align P0-02, P0-04, P0-05 and P0-06; P0-05 needs the resource/execution contracts and any shared API implications | P0-G: all 20 deliverables mapped to independently reviewed documents, D-01/02/03 approved, remaining shared questions owned and dated; standalone API implications resolved before shipping |
 | 1 / v0.1.0 | P1-01 package/toolchain and P1-02 detection → P1-03 scheduler/pool → P1-04 ownership and lifecycle → P1-05 FastAPI; P1-06 diagnostics after detection and applicable API decisions; P1-07 after all runtime slices | P1-G: [amended local MVP platform/fallback, bounded execution, lifecycle, reliability, installation, descriptive single-app workload evidence, documentation and release checks](07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g) |
-| Deferred reference certification milestone | Preserve partial/blocked evidence; provision independently verified real resource and reference environments only with appropriate approval; complete the original live tests and fixed measurement protocol below | Required before broadening affected support or relying on reference claims, and before P2-G; not v0.1.0 acceptance or implicitly passed |
-| 2 / v0.2.0 | P2-01 approved protocol, D-04 → P2-02 identity/lifecycle → P2-03 accounting and scheduling → P2-04 reconciliation; P2-05 examples after stable contracts; P2-06 benchmark after integration → P2-07 release | P2-G: native/container/hybrid, accounting through failures, authentication, fairness, six-mode comparison and operator recovery |
+| Deferred reference certification milestone | Preserve partial/blocked evidence; provision independently verified real resource and reference environments only with appropriate approval; complete the original live tests and fixed measurement protocol below | Required before broadening affected support or relying on reference claims/baselines, including later phase gates; separately deferred for v0.1.0 and v0.2.0 release acceptance, not implicitly passed |
+| 2 / v0.2.0 | P2-01 approved protocol, D-04 → P2-02 identity/lifecycle → P2-03 accounting and scheduling → P2-04 reconciliation; P2-05 examples after stable contracts; P2-06 benchmark after integration → P2-07 release | P2-G: [amended functional shared release checks](09-shared-functional-release-scope.md#2-required-functional-release-exit-evidence-p2-g), including native/container/hybrid, accounting through failures, authentication, controlled fairness, sustained reliability and operator recovery; full six-mode reference comparison separately deferred |
 | 3 / v0.3.0 | P3-01 D-05 and fairness design → P3-02 memory/pressure inputs → P3-03 adaptation; P3-04 multi-worker recovery after shared reconciliation and relevant policy contracts; P3-05 combined evidence | P3-G: weighted scheduling, pressure and churn, new matrix and benchmarks |
 | 4 / v0.4.0 | P4-01 D-06 and telemetry schema → P4-02 optional instrumentation and P4-03 diagnostics in disjoint scopes once schema stable → P4-04 verification | P4-G: event accuracy, permissions, stable output, bounded overhead and optional dependency isolation |
 | 5 / separately approved expansion | P5-01 D-07 per slice; framework adapters independently, P5-02 infrastructure and P5-03 GPU/distributed research independent once their scopes approved; P5-04 per adapter | P5-G: only verified slices advertised; no implied infrastructure/GPU/distributed implementation from research |
@@ -72,7 +85,7 @@ For Phase 2, execute every C01–C12 acceptance case in [coordinator §9](04-coo
 
 ### Benchmark reference environments
 
-Deferred for the v0.1.0 release, retained unchanged for future
+Deferred for the v0.1.0 and v0.2.0 releases, retained unchanged for future
 certification and subsequent phase comparisons. Local Mac, Docker
 Desktop aarch64 VM and ordinary hosted CI runs are not valid reference
 hosts; their results cannot pass any of the following reference
@@ -85,8 +98,10 @@ Use dedicated, otherwise idle Linux x86-64 hosts/VMs (not noisy general CI runne
 The following is the retained original **reference** protocol. The
 v0.1.0 local descriptive workload and sustained reliability evidence
 follow the separate amended method in [07](07-mvp-release-scope.md#2-required-local-mvp-exit-evidence-p1-g).
-They do not substitute for any of the following calibration,
-environment, repetition or performance-certification requirements.
+The v0.2.0 local descriptive shared workload and sustained reliability
+evidence follow [09](09-shared-functional-release-scope.md#2-required-functional-release-exit-evidence-p2-g).
+Neither substitutes for any of the following calibration, environment,
+repetition or performance-certification requirements.
 
 Use a common importable synchronous pure-Python CPU callable, e.g. deterministic integer arithmetic loop with fixed iterations and checksum; verify identical result per input. Separate profiles: short (~10 ms), primary (~100 ms), long (~500 ms) CPU time per invocation on reference host; calibrate iteration counts once on an isolated reference worker (median of 100 calls) and freeze counts, arguments and expected checksums for all modes on that host. Include fixed small arguments/results and a separate fixed-size 64 KiB serialization profile; large objects are not covered by bounded-count guarantee. Mixed profile alternates short/long via seed; report per class. A lightweight endpoint performs only constant trivial work, no guard/executor, same response and routing in every HTTP mode. Native standalone async path also runs a matched direct-pool microbenchmark independent of FastAPI.
 
@@ -138,9 +153,13 @@ descriptive workload checks in [07](07-mvp-release-scope.md#2-required-local-mvp
 The original **P1-G load** row below is retained verbatim for the
 separate future reference certification milestone; it is not a
 v0.1.0 release gate, and its numerical thresholds have **not** been
-demonstrated. This amendment does not change any P2-G or later row
-or the referenced P1 H/O/T/A/F definitions and thresholds used by
-those rows.
+demonstrated. The v0.2.0 functional release applies the retained P2-G
+correctness requirements and local workload/reliability checks in
+[09](09-shared-functional-release-scope.md#2-required-functional-release-exit-evidence-p2-g);
+the original full reference C11 and **P2-G load** row below are retained
+unchanged for separate future certification, including C05 controlled
+fairness which remains mandatory for the functional release. No later
+row or original reference definition/threshold has changed.
 
 Correctness is non-negotiable; all mandatory tests pass and zero invariant violations in every trial. These bounded trials are evidence for tested conditions only. Numeric performance criteria below are deliberately modest; they must be approved before collection (D-03/D-04/D-05/D-06). Apply latency/overhead ratio gates to median paired block and require at least 4/5 individual pairs pass, no individual >2× its ratio limit. Apply absolute response bounds on each specified lane and fairness on explicitly continuously eligible windows. Acceptance lanes and coverage below define where numerical targets apply (all other matrix cells retain correctness and raw-report requirements, not numerical performance pass/fail). If a metric needs missing instrumentation or too few samples, gate remains BLOCKED, not PASS.
 
@@ -160,12 +179,12 @@ Correctness gates apply even if fast rejection makes a latency statistic look go
 ## 5. Raw data, reproduction and approvals (20)
 
 The original reference deliverables below remain requirements for
-the deferred milestone and later reference claims. For v0.1.0,
+the deferred milestone and later reference claims. For v0.1.0 and v0.2.0,
 record locally applicable evidence with the same integrity,
 provenance, limitations and independent-verifier discipline; preserve
 the separate blocked and invalid reference evidence. The
-2026-12-07 D-01/D-03 scope amendment is not D-08 or a reference
-threshold revision.
+2026-12-07 D-01/D-03 and 2026-12-09 Phase 2 scope amendments
+are not D-08 or reference threshold revisions.
 
 Proposed P1/P2 benchmark deliverables (paths illustrative until P0-05): versioned workload/harness and manifest, commands to install and launch each mode, exact pinned dependencies/container image digests and config/OS-control setup, seeds and arrival traces, checksums and calibrations; immutable raw per-request/event CSV/JSONL, per-second resource series, process/permit ledgers and relevant sanitized logs; run metadata (candidate commit/artifact hash, environment, mode/limits, schedule, timestamps/windows, warmup, drain, exit status, anomalies/skips, instrumentation version); generated per-run and aggregate tables/plots with method and script/command. Include raw invalid, failed and censored trials and reasons. Hash manifest and data files; link durable location from checklist evidence. Do not capture credentials, raw user payloads or private diagnostic material; synthetic benchmark inputs only. Publish raw results and reproduction instructions only with approved release; preserve independent verifier's original evidence. No public release or push implied by this candidate.
 

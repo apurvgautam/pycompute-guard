@@ -15,6 +15,7 @@ include docs/design/08-coordinator-dns.md
 include docs/design/08-coordinator-integration.md
 include docs/design/08-coordinator-state.md
 include docs/design/08-coordinator-transport.md
+include docs/design/09-shared-functional-release-scope.md
 # Explicit reviewed static example allowlist: no recursive directory globs.
 # Include the hybrid example's offline check because its guide invokes it.
 include examples/standalone.py examples/fastapi_app.py

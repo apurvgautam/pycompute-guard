@@ -45,6 +45,7 @@ REQUIRED_DOCS = {
     "docs/design/08-coordinator-state.md",
     "docs/design/08-coordinator-transport.md",
     "docs/design/08-coordinator-integration.md",
+    "docs/design/09-shared-functional-release-scope.md",
 }
 DIRTY_FILES = {
     "examples/unreviewed.py",

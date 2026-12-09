@@ -30,6 +30,13 @@ else:
 PORTS = (8743, 8744, 8745)
 
 
+def hybrid_dns_preflight(etc: Path = Path("/etc")) -> None:
+    # Verify the actual container NSS and resolver files before using DNS;
+    # a per-process environment override would invalidate that evidence.
+    embedded_dns_preflight(etc)
+    require("LOCALDOMAIN" not in os.environ, "Unexpected DNS search environment override")
+
+
 class Observe:
     def __init__(self, role: str, expected_ip: str):
         require(role in ("native", "container"), "Unexpected client role")
@@ -164,7 +171,7 @@ async def witness(role: str, config_file: Path, signal_file: Path, first_ip: str
 
     require(role in ("native", "container"), "Unexpected client role")
     if role == "container":
-        embedded_dns_preflight()
+        hybrid_dns_preflight()
     config = SharedConfig(**json.loads(config_file.read_text()))
     host = "coordinator" if role == "container" else "127.0.0.1"
     require((config.acquire_url, config.observe_url, config.settlement_url) ==
@@ -226,6 +233,8 @@ async def witness(role: str, config_file: Path, signal_file: Path, first_ip: str
     require(signal_file.is_file(), "Replacement signal expired")
     ip = signal_file.read_text()
     require((ip != first_ip) == (role == "container"), "Unexpected destination change")
+    if role == "container":
+        hybrid_dns_preflight()
     print(json.dumps({"phase": "second", "role": role, "pid": os.getpid(), "metrics": await burst(ip, 2)}),
           flush=True)
 

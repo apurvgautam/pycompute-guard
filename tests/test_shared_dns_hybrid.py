@@ -10,10 +10,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from scripts.shared_dns_hybrid import (HybridSmoke, check_compose_topology, check_engine, check_membership,
+from scripts.shared_dns_hybrid import (HybridSmoke, check_compose_topology, check_dns_search, check_engine, check_membership,
                                        check_ports, check_private_bridge, cleanup_on_signal, client_source,
                                        provision, published_ports)
-from scripts.shared_dns_hybrid_client import Observe, PORTS
+from scripts.shared_dns_hybrid_client import Observe, PORTS, hybrid_dns_preflight
 
 
 def test_ports_only_exact_loopback():
@@ -46,6 +46,8 @@ def test_hybrid_override_only_loopback_and_unenrolled_holder(tmp_path):
     assert model["networks"] == {"budget": {"internal": False}}
     overrides = model["services"]
     assert overrides["coordinator"] == {"ports": [f"127.0.0.1:{port}:{port}/tcp" for port in PORTS]}
+    assert overrides["app-b"] == {"dns_search": ["."]}
+    assert set(overrides) == {"coordinator", "app-b", "holder"}
     holder = overrides["holder"]
     assert "volumes" not in holder and "ports" not in holder and holder["networks"] == ["budget"]
     assert holder["read_only"] and holder["cap_drop"] == ["ALL"]
@@ -57,6 +59,7 @@ def test_exact_effective_topology():
              "services": {name: {"networks": {"budget": None}}
                           for name in ("coordinator", "app-a", "app-b", "holder", "operator")}}
     model["services"]["bootstrap"] = {"network_mode": "none"}
+    model["services"]["app-b"]["dns_search"] = ["."]
     model["services"]["coordinator"]["ports"] = [
         {"host_ip": "127.0.0.1", "target": port, "published": str(port), "protocol": "tcp"}
         for port in PORTS]
@@ -72,6 +75,9 @@ def test_exact_effective_topology():
         lambda m: m["networks"]["budget"].update(driver="host"),
         lambda m: m["networks"]["budget"].update(driver_opts={"example": "custom"}),
         lambda m: m["networks"]["budget"].update(name="borrowed"),
+        lambda m: m["services"]["app-b"].pop("dns_search"),
+        lambda m: m["services"]["app-b"].update(dns_search=["inherited.example"]),
+        lambda m: m["services"]["app-b"].update(dns_search=[".", "inherited.example"]),
         lambda m: m["services"]["app-b"]["networks"].update(extra=None),
         lambda m: m["services"]["app-b"].update(network_mode="host"),
         lambda m: m["services"]["bootstrap"].update(network_mode="host"),
@@ -85,6 +91,35 @@ def test_exact_effective_topology():
         mutate(candidate)
         with pytest.raises(RuntimeError):
             check_compose_topology(candidate, project)
+
+
+@pytest.mark.parametrize("search", [None, [], ["inherited.example"], [".", "inherited.example"]])
+def test_actual_engine_requires_only_root_search_suffix(search):
+    check_dns_search({"DnsSearch": ["."]})
+    with pytest.raises(RuntimeError, match="root DNS search suffix"):
+        check_dns_search({"DnsSearch": search})
+
+
+@pytest.mark.parametrize(("search", "accepted"), [
+    ("search .", True),
+    ("", True),
+    ("search inherited.example", False),
+    ("search . inherited.example", False),
+    ("domain inherited.example", False),
+])
+def test_hybrid_resolver_rejects_inherited_search_suffix(tmp_path, monkeypatch, search, accepted):
+    monkeypatch.delenv("LOCALDOMAIN", raising=False)
+    (tmp_path / "hosts").write_text("127.0.0.1 localhost\n")
+    (tmp_path / "nsswitch.conf").write_text("hosts: files dns\n")
+    (tmp_path / "resolv.conf").write_text(f"nameserver 127.0.0.11\n{search}\noptions ndots:0\n")
+    if accepted:
+        hybrid_dns_preflight(tmp_path)
+        monkeypatch.setenv("LOCALDOMAIN", "inherited.example")
+        with pytest.raises(RuntimeError, match="search environment override"):
+            hybrid_dns_preflight(tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="Unexpected DNS search suffix"):
+            hybrid_dns_preflight(tmp_path)
 
 
 @pytest.fixture

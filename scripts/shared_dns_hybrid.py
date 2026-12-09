@@ -123,6 +123,11 @@ def check_ports(value: dict, coordinator: bool) -> None:
     require((value["NetworkSettings"]["Ports"] or {}) == expected, "Unexpected effective published ports")
 
 
+def check_dns_search(host: dict) -> None:
+    """Check actual engine configuration, not merely the Compose request."""
+    require(host.get("DnsSearch") == ["."], "Expected only root DNS search suffix")
+
+
 def check_compose_topology(value: dict, project: str) -> None:
     """Fail closed on the effective, merged Compose model before creating it."""
     network_name = f"{project}_budget"
@@ -143,6 +148,8 @@ def check_compose_topology(value: dict, project: str) -> None:
         else:
             require(not service.get("network_mode") and set(service.get("networks", {})) == {"budget"},
                     "Unexpected service network")
+        if name == "app-b":
+            require(service.get("dns_search") == ["."], "Expected only root DNS search suffix")
         ports = service.get("ports", [])
         if name == "coordinator":
             require(len(ports) == len(PORTS) and all(
@@ -185,6 +192,9 @@ class HybridSmoke(ComposeSmoke):
         # Address holder receives no enrollment, credential, ledger or host mount.
         self.override.write_text(json.dumps({"services": {
             "coordinator": {"ports": [f"127.0.0.1:{port}:{port}/tcp" for port in PORTS]},
+            # Explicitly suppress the runner's inherited search domains for the
+            # retained DNS client only. Preserve Docker's embedded resolver.
+            "app-b": {"dns_search": ["."]},
             "holder": {"image": self.image, "pull_policy": "never",
                        "user": f"{os.geteuid()}:{os.getegid()}", "init": True,
                        "read_only": True, "cap_drop": ["ALL"],
@@ -207,6 +217,8 @@ class HybridSmoke(ComposeSmoke):
         host = value["HostConfig"]
         coordinator = service == "coordinator"
         check_ports(value, coordinator)
+        if service == "app-b":
+            check_dns_search(host)
         require(value["Config"]["User"] == f"{os.geteuid()}:{os.getegid()}"
                 and host["ReadonlyRootfs"] and host["CapDrop"] == ["ALL"] and not host.get("CapAdd")
                 and not host["Privileged"] and not host.get("Devices") and not host.get("DeviceRequests")

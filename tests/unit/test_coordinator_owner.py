@@ -157,6 +157,44 @@ def test_c02_registration_cas_generation_and_lane_highwater_100(tmp_path: Path) 
             _account(db, 0, 0)
 
 
+def test_c02_c03_identical_registration_and_current_acquire_replay_100(tmp_path: Path) -> None:
+    clock, headroom = Clock(), Headroom()
+    with _owner(tmp_path / "ledger.db", clock=clock, headroom=headroom) as (db, owner):
+        reg = _request(Operation.REGISTER)
+        registered = owner.execute(reg)
+        assert registered.fields["generation"] == 1 and registered.fields["status"] == "ACTIVE"
+        owner.execute(_request(Operation.REGISTER, B, boot_nonce=OTHER))
+        acquire = _request(Operation.ACQUIRE)
+        queued = _request(Operation.ACQUIRE, B, boot_nonce=OTHER, wait_ms=1000)
+        grant_result, queue_result = owner.execute(acquire), owner.execute(queued)
+        assert grant_result.fields["state"] == "GRANTED"
+        assert queue_result.fields["state"] == "QUEUED"
+        assert _row(db) == (1, 1, "GRANTED", 0, None, 0, None)
+        assert _row(db, slot="s2") == (1, 1, "QUEUED", 1000, None, 0, None)
+        _account(db, 1, 1)
+        committed = validate_ledger(db, _config())
+        changes, samples, checks = db.total_changes, clock.samples, headroom.calls
+        # Retry each exact identity, including the same nonce CAS and both
+        # charged/queued current lane sequences, without new ledger work.
+        for _ in range(100):
+            for request, expected in ((reg, registered), (acquire, grant_result),
+                                      (queued, queue_result)):
+                assert owner.execute(request) == expected
+                assert validate_ledger(db, _config()) == committed
+                assert (db.total_changes, clock.samples, headroom.calls) == (changes, samples, checks)
+                _account(db, 1, 1)
+        _error(owner, ErrorCode.CONFLICT, Operation.REGISTER, boot_nonce=OTHER)
+        _error(owner, ErrorCode.CONFLICT, Operation.ACQUIRE, wait_ms=1)
+        _error(owner, ErrorCode.CONFLICT, Operation.ACQUIRE, B, boot_nonce=OTHER, wait_ms=999)
+        assert validate_ledger(db, _config()) == committed
+        assert (db.total_changes, clock.samples, headroom.calls) == (changes, samples, checks)
+        owner.execute(_request(Operation.COMPLETE))
+        assert _row(db, slot="s2") == (1, 1, "GRANTED", 1000, None, 0, None)
+        _account(db, 1, 0)
+        owner.execute(_request(Operation.COMPLETE, B, boot_nonce=OTHER))
+        _account(db, 0, 0)
+
+
 def test_c03_seal_and_cancel_promotion_races_100_each_order(tmp_path: Path) -> None:
     with _owner(tmp_path / "ledger.db") as (db, owner):
         owner.execute(_request(Operation.REGISTER))
@@ -216,6 +254,82 @@ def test_c04_completion_identical_reason_once_100(tmp_path: Path) -> None:
             assert _row(db, slot="s2")[2] == "GRANTED"
             owner.execute(_request(Operation.COMPLETE, B, seq=seq, reason="GENERATION_TERMINATED"))
             _account(db, 0, 0)
+
+
+def test_c04_committed_completion_replay_across_restart_and_lane_advance_100(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.db"
+    complete = _request(Operation.COMPLETE)
+    with _owner(path) as (db, owner):
+        owner.execute(_request(Operation.REGISTER))
+        owner.execute(_request(Operation.REGISTER, B, boot_nonce=OTHER))
+        assert owner.execute(_request(Operation.ACQUIRE)).fields["state"] == "GRANTED"
+        assert owner.execute(_request(Operation.ACQUIRE, B, boot_nonce=OTHER,
+                                      wait_ms=1000)).fields["state"] == "QUEUED"
+        _account(db, 1, 1)
+        # Model a reply lost at the owner boundary: the test observer retains
+        # the result as an oracle, but the client retries the original request.
+        first = owner.execute(complete)
+        assert first.fields["state"] == "SETTLED"
+        assert first.fields["reason"] == "RETIRED" and first.fields["origin"] == "CLIENT"
+        assert _row(db) == (1, 1, "SETTLED", 0, "RETIRED", 0, "CLIENT")
+        assert _row(db, slot="s2") == (1, 1, "GRANTED", 1000, None, 0, None)
+        _account(db, 1, 0)
+        committed = validate_ledger(db, _config())
+
+    # Close the first connection and reopen the same initialized file. Startup
+    # must reconcile B's already promoted grant, never undo A's settlement.
+    clock, headroom = Clock(), Headroom()
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        configure_writer(db)
+        assert validate_ledger(db, _config()) == committed
+        owner = CoordinatorOwner(db, _config(), check_headroom=headroom, clock_ns=clock)
+        assert owner.readiness == Readiness.READY
+        recovered = replace(committed, lanes=tuple(
+            replace(row, uncertain=1) if row.slot_id == "s2" and row.lane == 1 else row
+            for row in committed.lanes
+        ))
+        assert validate_ledger(db, _config()) == recovered
+        _account(db, 1, 0)
+        changes, samples, checks = db.total_changes, clock.samples, headroom.calls
+        for _ in range(100):
+            assert owner.execute(complete) == first
+            assert validate_ledger(db, _config()) == recovered
+            assert (db.total_changes, clock.samples, headroom.calls) == (changes, samples, checks)
+            _account(db, 1, 0)
+        _error(owner, ErrorCode.CONFLICT, Operation.COMPLETE, reason="NOT_SUBMITTED")
+        _error(owner, ErrorCode.DENIED, Operation.COMPLETE, Principal("s1", "b", "s1"))
+        _error(owner, ErrorCode.CONFLICT, Operation.COMPLETE, B)  # A's nonce is not B's
+        _error(owner, ErrorCode.STALE, Operation.COMPLETE, generation=2)
+        _error(owner, ErrorCode.CONFLICT, Operation.COMPLETE, seq=2)
+        assert validate_ledger(db, _config()) == recovered
+        assert (db.total_changes, clock.samples, headroom.calls) == (changes, samples, checks)
+
+        # B settles its own retained grant and A advances the same lane. Keep
+        # B queued again so a duplicate release would visibly promote it.
+        assert owner.execute(_request(Operation.COMPLETE, B, boot_nonce=OTHER,
+                                      reason="GENERATION_TERMINATED")).fields["state"] == "SETTLED"
+        _account(db, 0, 0)
+        assert owner.execute(_request(Operation.ACQUIRE, seq=2)).fields["state"] == "GRANTED"
+        assert owner.execute(_request(Operation.ACQUIRE, B, boot_nonce=OTHER, seq=2,
+                                      wait_ms=1000)).fields["state"] == "QUEUED"
+        assert _row(db) == (1, 2, "GRANTED", 0, None, 0, None)
+        assert _row(db, slot="s2") == (1, 2, "QUEUED", 1000, None, 0, None)
+        _account(db, 1, 1)
+        advanced = validate_ledger(db, _config())
+        changes, samples, checks = db.total_changes, clock.samples, headroom.calls
+        for _ in range(100):
+            with pytest.raises(WireError) as info:
+                owner.execute(complete)
+            assert info.value.code == ErrorCode.STALE
+            assert validate_ledger(db, _config()) == advanced
+            assert (db.total_changes, clock.samples, headroom.calls) == (changes, samples, checks)
+            _account(db, 1, 1)
+        assert owner.readiness == Readiness.READY
+        assert owner.execute(_request(Operation.COMPLETE, seq=2)).fields["state"] == "SETTLED"
+        assert _row(db, slot="s2") == (1, 2, "GRANTED", 1000, None, 0, None)
+        _account(db, 1, 0)
+        owner.execute(_request(Operation.COMPLETE, B, boot_nonce=OTHER, seq=2))
+        _account(db, 0, 0)
 
 
 def test_invalid_duplicate_reads_do_not_expire_or_promote(tmp_path: Path) -> None:

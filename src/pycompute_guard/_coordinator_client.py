@@ -35,10 +35,13 @@ from ._coordinator_protocol import (
     ROUTES,
     ErrorCode,
     Listener,
+    Operation,
     ProtocolError,
     Request,
     Result,
     Role,
+    WireError,
+    _check_diagnostic_response_identity,
     check_request_scope,
     check_response_identity,
     encode_request,
@@ -145,31 +148,16 @@ def _response_length(response: httpx.Response) -> int:
     return length
 
 
-class CoordinatorClient:
-    """Validated, immutable provisioned settings; no persistent HTTP client.
-
-    The state owner sets the concurrency ceiling across reservations and supplies
-    authoritative lane limits. This class additionally refuses reuse of a lane
-    or lifecycle reservation until its previous attempt positively joins.
-    A failed close leaves that reservation poisoned, not released. The owner
-    must stop admissions but can still use different settlement reservations.
-    """
+class _RpcTransportOwner:
+    """Common attempt ownership and verified transport, without role policy."""
 
     def __init__(
-        self, *, acquire_url: str, observe_url: str, settlement_url: str,
-        ssl_context: ssl.SSLContext, credential: bytes,
-        role: Role, domain_id: str, slot_id: str | None = None,
-        project_id: str | None = None,
+        self, *, origins: dict[Listener, str], ssl_context: ssl.SSLContext,
+        credential: bytes, domain_id: str,
     ) -> None:
-        origins = tuple(normalize_origin(value) for value in (
-            acquire_url, observe_url, settlement_url,
-        ))
-        hosts = {origin[8:].rsplit(":", 1)[0] for origin in origins}
-        if len(hosts) != 1 or len(set(origins)) != 3:
-            raise ConfigurationError("Invalid coordinator origins")
+        host = next(iter(origins.values()))[8:].rsplit(":", 1)[0]
         # Numeric origins bypass the helper. The candidate explicit DNS
         # lookup path is Linux-only and never falls back to ambient HTTPX DNS.
-        host = next(iter(hosts))
         try:
             ipaddress.IPv4Address(host)
         except ValueError:
@@ -191,22 +179,66 @@ class CoordinatorClient:
             raise ConfigurationError("Invalid coordinator client TLS context")
         if type(credential) is not bytes or not _TOKEN.fullmatch(credential):
             raise ConfigurationError("Invalid coordinator credential")
+        self._origins: dict[Listener, str] = origins
+        # Must be created by build_client_tls_context by the provisioner and
+        # never modified by the owner while serving.
+        self._ssl_context: ssl.SSLContext = ssl_context
+        self._credential: bytes = credential
+        self._domain_id: str = validate_domain_id(domain_id)
+        self._active: dict[int | None, RpcAttempt] = {}
+
+    def _new_attempt(
+        self, request: Request, *, lanes: int | None = None,
+        trace_tap: _RpcTraceTap | None = None,
+    ) -> RpcAttempt:
+        lane = request.fields.get("lane")
+        reservation = lane if type(lane) is int else None
+        if reservation in self._active:
+            raise LifecycleError("Previous coordinator attempt cleanup has not joined")
+        attempt = RpcAttempt(self, request, lanes=lanes, reservation=reservation,
+                             trace_tap=trace_tap)
+        self._active[reservation] = attempt
+        return attempt
+
+    def _check_response(self, request: Request, result: Result, lanes: int | None) -> None:
+        raise NotImplementedError
+
+
+class CoordinatorClient(_RpcTransportOwner):
+    """Validated, immutable provisioned settings; no persistent HTTP client.
+
+    The state owner sets the concurrency ceiling across reservations and supplies
+    authoritative lane limits. This class additionally refuses reuse of a lane
+    or lifecycle reservation until its previous attempt positively joins.
+    A failed close leaves that reservation poisoned, not released. The owner
+    must stop admissions but can still use different settlement reservations.
+    """
+
+    def __init__(
+        self, *, acquire_url: str, observe_url: str, settlement_url: str,
+        ssl_context: ssl.SSLContext, credential: bytes,
+        role: Role, domain_id: str, slot_id: str | None = None,
+        project_id: str | None = None,
+    ) -> None:
+        origins = tuple(normalize_origin(value) for value in (
+            acquire_url, observe_url, settlement_url,
+        ))
+        hosts = {origin[8:].rsplit(":", 1)[0] for origin in origins}
+        if len(hosts) != 1 or len(set(origins)) != 3:
+            raise ConfigurationError("Invalid coordinator origins")
+        super().__init__(
+            origins=dict(zip((Listener.ACQUIRE, Listener.OBSERVE, Listener.SETTLEMENT), origins)),
+            ssl_context=ssl_context, credential=credential, domain_id=domain_id,
+        )
         if not isinstance(role, Role):
             raise ConfigurationError("Invalid coordinator role")
         if role == Role.SLOT and (slot_id is None or project_id is None):
             raise ConfigurationError("Missing coordinator enrollment identity")
         if role == Role.ADMIN and slot_id is not None:
             raise ConfigurationError("Invalid coordinator admin identity")
-        self._origins: dict[Listener, str] = dict(zip((Listener.ACQUIRE, Listener.OBSERVE, Listener.SETTLEMENT), origins))
-        # Must be created by build_client_tls_context by the provisioner and
-        # never modified by the owner while serving.
-        self._ssl_context: ssl.SSLContext = ssl_context
-        self._credential: bytes = credential
-        self._role: Role = role
-        self._domain_id: str = validate_domain_id(domain_id)
-        self._slot_id: str | None = None if slot_id is None else validate_id(slot_id)
-        self._project_id: str | None = None if project_id is None else validate_id(project_id)
-        self._active: dict[int | None, RpcAttempt] = {}
+        self._role = role
+        self._slot_id = None if slot_id is None else validate_id(slot_id)
+        self._project_id = None if project_id is None else validate_id(project_id)
 
     @classmethod
     def from_shared_config(cls, config: SharedConfig, policy: ProtectedFilePolicy) -> CoordinatorClient:
@@ -226,14 +258,47 @@ class CoordinatorClient:
             request, role=self._role, domain_id=self._domain_id,
             slot_id=self._slot_id, lanes=lanes,
         )
-        lane = request.fields.get("lane")
-        reservation = lane if type(lane) is int else None
-        if reservation in self._active:
-            raise LifecycleError("Previous coordinator attempt cleanup has not joined")
-        attempt = RpcAttempt(self, request, lanes=lanes, reservation=reservation,
-                             trace_tap=_trace_tap)
-        self._active[reservation] = attempt
-        return attempt
+        return self._new_attempt(request, lanes=lanes, trace_tap=_trace_tap)
+
+    def _check_response(self, request: Request, result: Result, lanes: int | None) -> None:
+        check_response_identity(
+            request, result, role=self._role, slot_id=self._slot_id,
+            project_id=self._project_id, lanes=lanes,
+        )
+
+
+class _DiagnosticClient(_RpcTransportOwner):
+    """One explicit origin and exactly one diagnostic/admin request.
+
+    The authenticated coordinator determines the credential's enrolled role.
+    Unlike the guard, the CLI has no provisioned project or self-slot claim.
+    It may not submit any guard/lifecycle/work operation.
+    """
+
+    def __init__(
+        self, *, origin: str, request: Request, ssl_context: ssl.SSLContext,
+        credential: bytes,
+    ) -> None:
+        if request.operation not in (
+            Operation.STATUS, Operation.PROJECTS, Operation.FENCE, Operation.RECOVER,
+        ):
+            raise WireError()
+        super().__init__(
+            origins={ROUTES[request.operation].listener: normalize_origin(origin)},
+            ssl_context=ssl_context, credential=credential,
+            domain_id=validate_domain_id(request.fields["domain_id"]),
+        )
+        self._request = request
+        self._used = False
+
+    def attempt(self) -> RpcAttempt:
+        if self._used:
+            raise LifecycleError("Diagnostic client allows one attempt")
+        self._used = True
+        return self._new_attempt(self._request)
+
+    def _check_response(self, request: Request, result: Result, lanes: int | None) -> None:
+        _check_diagnostic_response_identity(request, result)
 
 
 class RpcAttempt:
@@ -247,7 +312,7 @@ class RpcAttempt:
     """
 
     def __init__(
-        self, owner: CoordinatorClient, request: Request, *,
+        self, owner: _RpcTransportOwner, request: Request, *,
         lanes: int | None, reservation: int | None,
         trace_tap: _RpcTraceTap | None = None,
     ) -> None:
@@ -384,10 +449,7 @@ class RpcAttempt:
                 raise ProtocolError()
             reply = parse_response(request.operation, response.status_code, bytes(data))
             if isinstance(reply, Result):
-                check_response_identity(
-                    request, reply, role=self._owner._role, slot_id=self._owner._slot_id,
-                    project_id=self._owner._project_id, lanes=self._lanes,
-                )
+                self._owner._check_response(request, reply, self._lanes)
             # The validated response exists before explicit response/client
             # cleanup below. HTTPX may internally finish closing its body
             # stream earlier; this is parser completion, not raw arrival.

@@ -730,3 +730,50 @@ def check_response_identity(
                     raise WireError()
     except WireError:
         raise ProtocolError() from None
+
+
+def parse_recovery_request_file(domain_id: str, body: bytes) -> Request:
+    """A bounded operator request file is exactly the recovery fields, no domain."""
+    fields = _object(_load(body), _REQUEST_KEYS[Operation.RECOVER])
+    return build_request(Operation.RECOVER, {"domain_id": domain_id, **fields})
+
+
+def _check_diagnostic_response_identity(request: Request, result: Result) -> None:
+    """Correlate one typed CLI result, without assigning the token a local role.
+
+    For an omitted status target the trusted authenticated server determines
+    the only legal scope (own slot for slot credentials, aggregate for admin).
+    No controller or guard may use this weaker identity binding for admission.
+    """
+    try:
+        operation = request.operation
+        q, r = request.fields, result.fields
+        if operation != result.operation or r["domain_id"] != q["domain_id"]:
+            raise WireError()
+        if operation == Operation.STATUS:
+            after = _integer(q["after_lane"], 0, 64)
+            if q["slot_id"] is not None:
+                if r["scope"] != "slot" or r["slot_id"] != q["slot_id"]:
+                    raise WireError()
+            elif r["scope"] == "aggregate" and after != 0:
+                raise WireError()
+            for item in _array(r["items"], _integer(q["limit"], 1, 8)):
+                row = _object(item, "lane age_ms " + _ROW_FIELDS)
+                if _integer(row["lane"], 1, 64) <= after:
+                    raise WireError()
+        elif operation == Operation.PROJECTS:
+            items = _array(r["items"], _integer(q["limit"], 1, 8))
+            after = _integer(q["after"], 0, 16)
+            if after + len(items) > 16:
+                raise WireError()
+            if r["next_after"] is not None and r["next_after"] != after + len(items):
+                raise WireError()
+        elif operation in _ADMIN_OPERATIONS:
+            if r["slot_id"] != q["slot_id"] or r["generation"] != q["generation"]:
+                raise WireError()
+            if operation == Operation.RECOVER and r["settled_count"] != len(_array(q["charged"], 64)):
+                raise WireError()
+        else:
+            raise WireError()
+    except WireError:
+        raise ProtocolError() from None

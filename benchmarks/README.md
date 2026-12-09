@@ -155,3 +155,79 @@ The approved reference environment requires otherwise idle Linux x86-64 (≥8 lo
 - Exact release artifact/dependency lock, environment/OS control manifests and repeatable Compose/native orchestration, full cross-mode paired analysis, ratio gates and independent verification. Do not treat the smoke dependency listing as an approved release lock or publish raw data without D-08 authorization.
 
 Unit tests for deterministic trace/checksum, outcome categorization, missing-record handling and comparator ownership/FIFO are in `tests/test_benchmark_harness.py`. Run `python -m pytest -q tests/test_benchmark_harness.py tests/test_benchmark_calibration.py tests/test_benchmark_inputs.py`; no performance thresholds run in CI.
+
+## Shared multi-project local tooling
+
+The shared benchmark tools exercise three synthetic projects and provide pieces
+of the P2-06 evidence workflow. They do not establish P2-G or reference
+performance. Run from the repository root on Python 3.11+ with the dependencies
+installed as above. The local shared smoke also requires Linux, a non-root user,
+and OpenSSL. Use a protected existing parent directory owned by the user, then
+choose a **new absolute output path** beneath it (the runner rejects `/tmp`):
+
+```sh
+python -m benchmarks.shared_smoke --output /protected/evidence/shared-smoke-001
+```
+
+This short functional run uses an equal-demand seeded trace (1 s warmup, 4 s
+measurement, 6 compute requests/s, 10,000 iterations, cap 16). It runs fresh
+local modes 1 (uncoordinated), 4 (standalone guard), and 5 (shared guard)
+sequentially, with the nominal constrained S=1/G=1 recipe. It does not apply
+or verify OS resource controls, run modes 2, 3 or 6, or target an external
+service. A successful run is not a six-mode comparison, a calibrated reference
+run, or a performance result. The top-level output contains `trace/`, mode
+folders, `summary.json` and `sha256.json`; mode folders contain project, load,
+log, lifecycle and validation evidence. Mode 5 also contains coordinator and
+private fixture material. The root hash index excludes the private fixture
+subtree and is not a general-purpose input verification index.
+
+**Keep the entire output directory private.** It contains synthetic TLS
+credentials, enrollment and coordinator state as well as raw logs and traces;
+do not share it, source material, or production data. No production data or
+credentials are needed. Preserve partial and failed evidence and its failure
+reason in place; a failed or invalid run exits nonzero, stops subsequent modes,
+and must not be reset or reused. Choose a new protected path for another run.
+
+Other building blocks are deliberately separate:
+
+- `python -m benchmarks.shared_matrix plan --deployment native --envelope constrained --output /protected/evidence/shared-plan-001`
+  writes a dry recipe and launches neither services nor traffic. Optional
+  frozen `--workloads`, `--rates`, and indexed `--preflight` inputs link
+  observations to the plan; they do not authorize reference acceptance.
+- `benchmarks.shared_load.freeze_trace` freezes the synthetic per-project
+  arrival trace; `run_traffic` sends it to supplied endpoints and records
+  observations. These are Python interfaces, not a full matrix runner.
+  `benchmarks.shared_server` supplies the project HTTP processes, and
+  `benchmarks.shared_coordinator` supplies the shared coordinator process.
+  `benchmarks.shared_trace_report` independently replays collected shared
+  traces and reports observed evidence; missing or invalid evidence must not
+  be treated as a passing result.
+- The existing `python -m benchmarks.calibrate smoke --output /tmp/pcg-calibration-smoke-001`
+  is a nonreference format and correctness exercise. For reference preparation,
+  the separate `calibrate workload` and `calibrate rates` commands above require
+  independently prepared environments and approved frozen inputs. The read-only
+  preflight can record local observations, for example:
+
+  ```sh
+  python -m benchmarks.reference_env --deployment native --envelope primary \
+    --output /protected/evidence/preflight-001
+  ```
+
+  Optional `--app-pid` and `--generator-pid` identify operator-provisioned local
+  processes. The preflight reports `BLOCKED`; it neither configures controls nor
+  certifies the host. Preserve its output even when blocked.
+
+A hosted four-CPU environment can support functional checks but is not the
+approved reference host: that requires independently verified, otherwise idle
+Linux x86-64 with at least eight logical CPUs and 16 GiB RAM, actual enforced
+application envelopes, and independently isolated load generation. Reference
+certification must also pass the deferred original P1 reference protocol
+(F-043) and resolve and pass the required live resource evidence, including
+the outstanding F-020/F-030 completeness certification, before P2-G. These
+prerequisites remain unpassed; the local tools do not satisfy them. Reference
+work still requires OS controls and modes 2/3/6, native and Compose runs,
+approved calibration and preflight evidence, fault and sustained lanes,
+matched instrumentation and worker comparisons, measured fairness and demand
+shift, full C10 coverage including hybrid deployment, and the complete P2-G
+matrix with its required repetitions and independent verification. The plan
+records pending settings and blockers; no local smoke or plan clears them.

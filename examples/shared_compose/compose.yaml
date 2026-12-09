@@ -1,0 +1,84 @@
+# The fixture image contains no enrollment data or private keys.
+x-runtime: &runtime
+  image: "${PCG_EXAMPLE_IMAGE:?build the example image first}"
+  pull_policy: never
+  user: "${PCG_EXAMPLE_UID:?non-root numeric UID}:${PCG_EXAMPLE_GID:?numeric GID}"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: "no"
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=16m
+  stop_grace_period: 40s
+
+x-coordinator-mounts: &coordinator-mounts
+  - type: bind
+    source: "${PCG_EXAMPLE_DIR:?provision a fresh directory}/coordinator"
+    target: /enrollment
+    read_only: true
+    bind:
+      create_host_path: false
+  - type: bind
+    source: "${PCG_EXAMPLE_DIR:?provision a fresh directory}/state"
+    target: /ledger
+    bind:
+      create_host_path: false
+
+services:
+  # No network and no automatic dependency on this service. Run once, offline.
+  bootstrap:
+    <<: *runtime
+    profiles: [tools]
+    network_mode: none
+    volumes: *coordinator-mounts
+    entrypoint: [python, /example/verify_mounts.py, coordinator]
+    command: [pycompute-guard, coordinator, bootstrap, --config, /enrollment/config.json]
+  coordinator:
+    <<: *runtime
+    networks: [budget]
+    volumes: *coordinator-mounts
+    entrypoint: [python, /example/verify_mounts.py, coordinator]
+    command: [pycompute-guard, coordinator, serve, --config, /enrollment/config.json]
+  app-a:
+    <<: *runtime
+    networks: [budget]
+    volumes:
+      - type: bind
+        source: "${PCG_EXAMPLE_DIR:?provision a fresh directory}/app-a"
+        target: /enrollment
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: [python, /example/verify_mounts.py, app]
+    command: [python, /example/app.py]
+  app-b:
+    <<: *runtime
+    networks: [budget]
+    volumes:
+      - type: bind
+        source: "${PCG_EXAMPLE_DIR:?provision a fresh directory}/app-b"
+        target: /enrollment
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: [python, /example/verify_mounts.py, app]
+    command: [python, /example/app.py]
+  operator:
+    <<: *runtime
+    profiles: [tools]
+    networks: [budget]
+    volumes:
+      - type: bind
+        source: "${PCG_EXAMPLE_DIR:?provision a fresh directory}/operator"
+        target: /enrollment
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: [python, /example/verify_mounts.py, operator]
+    command: [python, /example/observe.py, status]
+
+networks:
+  budget:
+    driver: bridge
+    internal: true

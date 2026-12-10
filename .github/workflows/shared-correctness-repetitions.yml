@@ -18,7 +18,7 @@ jobs:
   repetitions:
     name: Native Linux correctness (HTTPX ${{ matrix.httpx }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -72,11 +72,12 @@ jobs:
             path="$private/$iteration"
             mkdir -m 700 "$path"
             rc=0
-            HOME="$path" TMPDIR="$path" timeout --kill-after=10s 110s python -m pytest -p pytest_asyncio.plugin -p no:cacheprovider \
+            HOME="$path" TMPDIR="$path" timeout --kill-after=10s 120s python -m pytest -p pytest_asyncio.plugin -p no:cacheprovider \
               -o xfail_strict=true -o junit_family=xunit2 \
               --basetemp="$path/pytest" --junitxml="$path/junit.xml" \
               tests/integration/test_shared_worker_failure.py \
               tests/integration/test_shared_parent_failure.py \
+              tests/integration/test_shared_operator_recovery.py \
               tests/integration/test_shared_recovery_service.py \
               tests/integration/test_coordinator_service.py::LinuxCoordinatorServiceTests::test_unseen_committed_grant_survives_process_death_and_restart \
               tests/integration/test_coordinator_service.py::LinuxCoordinatorServiceTests::test_unexpected_transport_fault_freezes_without_discarding_grant \
@@ -96,6 +97,7 @@ jobs:
               ("tests.integration.test_shared_worker_failure", "test_real_pool_failure_preserves_global_charges[proven]"): 1,
               ("tests.integration.test_shared_worker_failure", "test_real_pool_failure_preserves_global_charges[unproven]"): 1,
               ("tests.integration.test_shared_parent_failure", "test_parent_death_retains_grant_while_reparented_worker_survives"): 1,
+              ("tests.integration.test_shared_operator_recovery", "test_operator_recovers_only_after_fixture_generation_retirement"): 1,
               ("tests.integration.test_shared_recovery_service", "test_real_restart_disarms_preclaim_and_reconciles_all_lanes"): 1,
               ("tests.integration.test_shared_recovery_service", "test_real_completion_during_outage_retains_charge_until_ack"): 1,
               ("tests.integration.test_coordinator_service.LinuxCoordinatorServiceTests", "test_unseen_committed_grant_survives_process_death_and_restart"): 1,
@@ -115,7 +117,7 @@ jobs:
               actual = Counter((c.get("classname"), c.get("name")) for c in cases)
               valid = (
                   len(suites) == 1
-                  and suites[0].get("tests") == "14"
+                  and suites[0].get("tests") == "15"
                   and all(suites[0].get(key) == "0" for key in ("errors", "failures", "skipped"))
                   and actual == expected
                   and not any(c.find(tag) is not None for c in cases for tag in ("error", "failure", "skipped"))
@@ -125,8 +127,8 @@ jobs:
           sys.exit(0 if valid else 1)
           PY
             then
-              echo "Repetition $iteration: all 14 expected cases passed"
-              printf '| %s | 14 | PASS |\n' "$iteration" >> "$GITHUB_STEP_SUMMARY"
+              echo "Repetition $iteration: all 15 expected cases passed"
+              printf '| %s | 15 | PASS |\n' "$iteration" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::error::Repetition $iteration: pytest exit $rc or exact result verification failed"
               printf '| %s | unverified | FAIL (pytest exit %s or exact result mismatch) |\n' "$iteration" "$rc" >> "$GITHUB_STEP_SUMMARY"

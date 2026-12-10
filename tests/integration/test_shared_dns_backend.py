@@ -13,15 +13,17 @@ are performed by the test itself. Its local UDP fixture serves one fixed
 synthetic hostname, only A records, within a finite test plan. Test only
 with synthetic credentials and ephemeral loopback TLS/SQLite service.
 
-These are private client witnesses, not maximum guard worker/lane, hybrid,
-production backend latency, or native allocation bounds. Samples are discrete
-and can miss transient libc descriptors/allocations. The capacity case supplies
-the transport its enrolled lane limit; it does not test the guard state owner.
+The public guard witness uses two configured workers and 64 enrolled lanes;
+the private capacity case separately supplies the transport its enrolled lane
+limit. Neither certifies a 64-worker deployment, hybrid, production latency,
+or native allocation bounds. Discrete samples may miss transient libc
+descriptors/allocations.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import multiprocessing
 import os
 import platform
 import queue
@@ -34,6 +36,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -42,12 +45,16 @@ from unittest.mock import patch
 import pytest
 import test_coordinator_service as service_fixture
 from test_shared_dns_resources import _resources, _until
+from test_shared_guard_service import _blocking_work
+
+from pycompute_guard import ComputeGuard, GuardConfig, UnavailableError
 
 from pycompute_guard._coordinator_client import AttemptKind, CoordinatorClient
 from pycompute_guard._coordinator_config import SharedConfig
 from pycompute_guard._coordinator_protocol import Listener, Operation, Result, WireError, build_request
-from pycompute_guard._coordinator_store import bootstrap_store
+from pycompute_guard._coordinator_store import bootstrap_store, open_store
 from pycompute_guard.errors import LifecycleError
+from pycompute_guard._scheduler import _RetirementProof
 
 
 _HOST = "pcg-backend.invalid"
@@ -111,9 +118,12 @@ class _Answer:
 class _LocalDns:
     """A closed, non-forwarding UDP fixture with no client or credential input."""
 
-    def __init__(self, *, capacity=False):
-        self.reservations = _CAPACITY_RESERVATIONS if capacity else 1
-        self.plan_limit = _CAPACITY_PLANS if capacity else _PLAN_LIMIT
+    def __init__(self, *, capacity=False, public_guard=False):
+        assert not (capacity and public_guard)
+        self.public_guard = public_guard
+        self.reservations = 3 if public_guard else (_CAPACITY_RESERVATIONS if capacity else 1)
+        self.plan_limit = (2 * _CAPACITY_LANES + 24 if public_guard else
+                           (_CAPACITY_PLANS if capacity else _PLAN_LIMIT))
         self.pending = queue.Queue(maxsize=self.reservations)
         self.plans = []
         self.stop = threading.Event()
@@ -158,7 +168,16 @@ class _LocalDns:
                 end = 12 + len(_QUESTION)
                 assert request[12:end] == _QUESTION and request[end:end + 3] == b"\0\0\x29"
                 assert len(request) == end + 11 and request[-2:] == b"\0\0"
-                plan = self.pending.get_nowait()
+                try:
+                    plan = self.pending.get_nowait()
+                except queue.Empty:
+                    # Public owner reconciliation issues a bounded scan of idle
+                    # enrolled lanes; respond once per real request rather than
+                    # predicting the order of its independent lifecycle lane.
+                    assert self.public_guard and len(self.plans) < self.plan_limit
+                    plan = _Answer(1)
+                    plan.released.set()
+                    self.plans.append(plan)
                 plan.received.set()
                 records = b"".join(
                     struct.pack("!HHHIH", 0xc00c, 1, 1, 0, 4) + socket.inet_aton(ip)
@@ -248,6 +267,7 @@ class _ObserveBackend:
         self.connects = []
         self.tls = []
         self.samples = []
+        self.connected_workers = []
 
     def sample(self):
         self.samples.append(_resources())
@@ -278,20 +298,28 @@ class _ObserveBackend:
                 self.sample()
             return rows
 
+        # Each exchange runs in its own task. Its actual resolver join sets
+        # this test-only observation; asyncio's connect child inherits it.
+        # Unlike a global last-returned row, it distinguishes simultaneous
+        # owner-authorized attempts on the same listener.
+        joined_worker = ContextVar("backend_joined_worker", default=None)
+
         def observed_join(worker, *args, **kwargs):
             result = join(worker, *args, **kwargs)
             if worker.name == "pcg-coordinator-resolver":
                 assert not worker.is_alive()
                 self.joins.append(worker)
+                joined_worker.set(worker)
             return result
 
         def recorded(method):
             def observed_connect(sock, address):
-                worker, count, chosen = self.returned[-1]
+                worker, count, chosen = next(row for row in self.returned if row[0] is joined_worker.get())
                 assert sock.family == socket.AF_INET and address == chosen
                 assert address[0] == "127.0.0.1" and address[1] in self.ports
                 assert worker in self.joins and not worker.is_alive() and count <= 32
                 self.connects.append(address)
+                self.connected_workers.append(worker)
                 self.sample()
                 try:
                     return method(sock, address)
@@ -638,4 +666,242 @@ async def test_actual_local_dns_private_reservations(backend_service, record_pro
         "physical_joins": len(observer.joins), "numeric_connects": len(observer.connects),
         "verified_hostname_tls_calls": len(observer.tls),
         "independent_settlement": "SETTLED while lifecycle DNS still held",
+    }, sort_keys=True))
+
+
+@pytest.mark.parametrize("backend_service", [_CAPACITY_LANES], indirect=True)
+@pytest.mark.asyncio
+async def test_actual_local_dns_public_guard_lanes(backend_service, record_property):
+    fixture, _ = backend_service
+    shared = SharedConfig(
+        **{f"{kind.value}_url": f"https://{_HOST}:{port}" for kind, port in fixture.ports.items()},
+        domain_id=fixture.config.domain_id, project_id="project-a", slot_id="slot-a",
+        credential_file=str(fixture.directory / "slot-a"), ca_file=str(fixture.ca),
+    )
+    guard = ComputeGuard(GuardConfig(max_workers=2, max_queue=1, queue_timeout=None), shared=shared)
+    markers = [fixture.directory / name for name in ("first", "disarmed", "third", "fourth")]
+    tasks = []
+    hold = None
+
+    def launch(index):
+        task = asyncio.create_task(guard.run(_blocking_work, str(markers[index]), index))
+        tasks.append(task)
+        return task
+
+    def release(index):
+        markers[index].with_suffix(".release").touch()
+
+    def workers_sample(pids):
+        # The actual spawned workers are independent of the guard parent.
+        # Read each /proc entry at the observation, never infer their physical
+        # resource occupancy from the local record/attempt count.
+        samples = {}
+        for pid in pids:
+            proc = Path(f"/proc/{pid}")
+            targets = []
+            for fd in (proc / "fd").iterdir():
+                try:
+                    targets.append(os.readlink(fd))
+                except FileNotFoundError:
+                    pass
+            status = dict(line.split(":", 1) for line in
+                          (proc / "status").read_text().splitlines())
+            samples[pid] = {
+                "threads": len(list((proc / "task").iterdir())), "fds": len(targets),
+                "sockets": sum(target.startswith("socket:[") for target in targets),
+                "rss_kib": int(status["VmRSS"].split()[0]),
+                "hwm_kib": int(status["VmHWM"].split()[0]),
+            }
+        return samples
+
+    with _LocalDns(public_guard=True).running() as dns:
+        process, stop, _, receiver, _ = fixture._start()
+        children_before = {child.pid for child in multiprocessing.active_children()}
+        observer = _ObserveBackend(fixture.ports.values(), sample_lookup=False)
+        try:
+            async with asyncio.timeout(25):
+                await guard.start()
+                assert guard.resources is not None and guard.resources.cpu.effective_ceiling >= 2
+                session = guard._shared
+                assert session is not None and session.capacity == _CAPACITY_LANES
+                assert session._limit == guard._slots == 2 and guard._queue_capacity == 1
+                client = session.rpc._client
+                assert session.rpc._lanes == _CAPACITY_LANES
+                assert session.gate and not client._active
+                worker_pids = {pid for pid in guard._workers}
+                assert len(worker_pids) == 2
+                assert {child.pid for child in multiprocessing.active_children()} == children_before | worker_pids
+
+                with observer.installed():
+                    first = launch(0)
+                    await _until(markers[0].exists)
+                    first_pid = int(markers[0].read_text(encoding="ascii"))
+                    assert first_pid in worker_pids
+                    lane_a, lane_b = session.lanes[:2]
+                    await _until(lambda: not client._active)
+                    assert lane_a.history.observed.state == "GRANTED"
+                    assert lane_a.record.retirement is None and len(guard._active) == 1
+                    baseline = _resources()
+                    worker_baseline = workers_sample(worker_pids)
+                    # Only the next actual DNS query is held, on lane 2's
+                    # initial ACQUIRE. Its local grant never becomes known.
+                    hold = dns.prepare(1, hold=True)
+                    second = launch(1)
+                    await _until(hold.received.is_set)
+                    held_worker = observer.started[-1]
+                    transport = client._active[2]
+                    owner_attempt = lane_b.attempt
+                    assert owner_attempt.request.operation is Operation.ACQUIRE
+                    assert owner_attempt.request.fields["seq"] == 1
+                    assert lane_b.record in guard._active and lane_b.record.retirement is None
+                    assert len(guard._active) == len(session.claims) == 2
+                    assert held_worker.is_alive() and not hold.sent.is_set()
+                    assert not markers[1].exists()
+                    observer.sample()
+                    pending = observer.samples[-1]
+                    assert pending.threads == baseline.threads + 1
+                    assert pending.sockets >= baseline.sockets + 1
+                    workers_pending = workers_sample(worker_pids)
+
+                    # Real timeout from the actual lookup (not an observer
+                    # barrier). Owner disarms the preclaim but retains it until
+                    # physical join AND terminal acknowledgment.
+                    with pytest.raises(UnavailableError):
+                        await second
+                    await _until(lambda: transport.outcome is not None)
+                    assert transport.outcome.kind == AttemptKind.TIMEOUT
+                    assert not session.gate and lane_b.replied
+                    assert lane_b.record.retirement is lane_b.history.proof is _RetirementProof.NOT_SUBMITTED
+                    assert lane_b.attempt is owner_attempt and client._active[2] is transport
+                    assert lane_b.task is not None and not lane_b.task.done()
+                    assert not transport.cleanup_joined and held_worker.is_alive()
+                    assert not hold.sent.is_set() and held_worker not in observer.connected_workers
+                    assert not markers[1].exists()
+
+                    # The real worker on lane 1 finishes and the real remote
+                    # COMPLETE is joined while lane 2 still owns its DNS
+                    # helper, including after its logical uncertainty.
+                    release(0)
+                    assert await first == (first_pid, 0)
+                    await _until(lambda: lane_a.record is None)
+                    assert lane_a.history.prior.state == "SETTLED"
+                    assert len(session.claims) == len(guard._active) == 1
+                    assert lane_b.attempt is owner_attempt and client._active[2] is transport
+                    assert not transport.cleanup_joined and held_worker.is_alive()
+                    assert not hold.sent.is_set() and held_worker not in observer.joins
+                    assert held_worker not in observer.connected_workers
+                    assert not markers[1].exists()
+                    observer.sample()
+                    workers_settled = workers_sample(worker_pids)
+
+                    hold.released.set()
+                    await _until(hold.sent.is_set)
+                    await _until(lambda: transport.cleanup_joined)
+                    assert held_worker in observer.joins and not held_worker.is_alive()
+                    assert held_worker not in observer.connected_workers
+                    # This must include the full 64-lane recovery scan; there
+                    # is no direct gate-control or mock ledger evidence.
+                    async with asyncio.timeout(10):
+                        while not session.gate:
+                            assert len(client._active) <= 3
+                            assert sum(lane.attempt is not None for lane in session.lanes) <= 2
+                            observer.sample()
+                            await asyncio.sleep(.005)
+                    assert not session.claims and not guard._active and not client._active
+                    assert lane_b.history.prior.seq == 1 and lane_b.history.prior.state == "CANCELLED"
+                    assert held_worker not in observer.connected_workers
+                    assert not markers[1].exists()
+
+                    # Obtain a fresh lane-2 claim via the public owner after
+                    # recovery; its sequence must advance, not replay the
+                    # expired ACQUIRE. A first real worker keeps lane 1 busy.
+                    third = launch(2)
+                    await _until(markers[2].exists)
+                    fourth = launch(3)
+                    await _until(lambda: lane_b.history.sequence == 2 and
+                                 lane_b.history.observed is not None and
+                                 lane_b.history.observed.state == "QUEUED")
+                    assert not markers[3].exists()
+                    release(2)
+                    third_pid, third_value = await third
+                    assert third_pid in worker_pids and third_value == 2
+                    await _until(markers[3].exists)
+                    release(3)
+                    fourth_pid, fourth_value = await fourth
+                    assert fourth_pid in worker_pids and fourth_value == 3
+                    await _until(lambda: not session.claims and not guard._active and not client._active)
+                    assert lane_b.history.prior.seq == 2 and lane_b.history.prior.state == "SETTLED"
+                    assert not markers[1].exists()
+                    assert held_worker not in observer.connected_workers
+                    observer.sample()
+                    drained = observer.samples[-1]
+                    workers_drained = workers_sample(worker_pids)
+                    assert (drained.threads, drained.fds, drained.sockets) == (
+                        baseline.threads, baseline.fds, baseline.sockets)
+                    assert len(observer.started) == len(observer.returned) == len(observer.joins)
+                    assert set(observer.started) == set(observer.joins)
+                    assert len(set(observer.joins)) == len(observer.joins)
+                    assert all(not worker.is_alive() for worker in observer.joins)
+                    assert set(observer.connected_workers) == set(observer.joins) - {held_worker}
+                    assert len(observer.connected_workers) == len(set(observer.connected_workers)) == len(observer.tls)
+
+                # Guard shutdown exercises the real lifetime owner but may
+                # start another control thread, outside the warm comparison.
+                await guard.close()
+                assert guard.state == "closed" and session.settled and not client._active
+                assert {child.pid for child in multiprocessing.active_children()} == children_before
+        finally:
+            if hold is not None:
+                hold.released.set()
+            for index in range(len(markers)):
+                release(index)
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            async with asyncio.timeout(10):
+                await guard.close()
+        stop.set()
+        fixture._report(process, receiver, "stopped")
+        with open_store(fixture.config, fixture.policy) as store:
+            assert next(row for row in store.snapshot.slots if row.slot_id == "slot-a").status == "CLOSED"
+            assert {(row.lane, row.seq, row.state, row.completion_origin)
+                    for row in store.snapshot.lanes if row.slot_id == "slot-a" and row.seq} == {
+                (1, 2, "SETTLED", "CLIENT"), (2, 2, "SETTLED", "CLIENT"),
+            }
+            assert all(not row.uncertain for row in store.snapshot.lanes)
+
+    # These finite relative regression ceilings characterize this small
+    # configured deployment, not universal libc peaks or a 64-worker pool.
+    peak = {name: max(getattr(sample, name) for sample in observer.samples)
+            for name in asdict(baseline)}
+    assert baseline.threads + 1 <= peak["threads"] <= baseline.threads + 3
+    assert baseline.fds < peak["fds"] <= baseline.fds + 12
+    assert baseline.sockets < peak["sockets"] <= baseline.sockets + 12
+    assert peak["rss_kib"] <= baseline.rss_kib + 32 * 1024
+    assert peak["hwm_kib"] <= baseline.hwm_kib + 32 * 1024
+    for samples in (workers_pending, workers_settled, workers_drained):
+        for pid, sample in samples.items():
+            prior = worker_baseline[pid]
+            assert sample["threads"] == prior["threads"]
+            assert sample["fds"] <= prior["fds"] + 2 and sample["sockets"] == prior["sockets"]
+            assert sample["rss_kib"] <= prior["rss_kib"] + 16 * 1024
+            assert sample["hwm_kib"] <= prior["hwm_kib"] + 16 * 1024
+    record_property("native_dns_public_guard_witness", json.dumps({
+        "scope": "actual public guard S=2,Q=1,L=64, isolated loopback DNS;"
+                 " discrete warm parent and physical worker samples; not deployment certification",
+        "platform": platform.platform(), "libc": platform.libc_ver(),
+        "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,
+        "dependencies": {name: version(name) for name in ("httpx", "httpcore", "anyio", "h11")},
+        "cpu_effective_ceiling": guard.resources.cpu.effective_ceiling,
+        "parent_baseline": asdict(baseline), "parent_pending": asdict(pending),
+        "parent_drained": asdict(drained), "parent_sampled_peaks": peak,
+        "parent_samples": len(observer.samples),
+        "workers_baseline": worker_baseline, "workers_pending": workers_pending,
+        "workers_settled": workers_settled, "workers_drained": workers_drained,
+        "physical_joins": len(observer.joins), "numeric_connects": len(observer.connects),
+        "verified_hostname_tls_calls": len(observer.tls),
+        "logical_timeout_before_physical_join": True,
+        "independent_settlement": "lane 1 SETTLED while lane 2 DNS still held",
+        "expired_lookup_connects": 0, "expired_lane_reuse_after_join": "seq 2 SETTLED",
     }, sort_keys=True))

@@ -214,8 +214,9 @@ class CoordinatorOwner:
             pressure.observe(PressureEnvelopeLost(lost_ns), now_ns=now)
         if capture.reading.usage is not None:
             pressure.observe(PressureEnvelopeVerified(capture.observed_ns), now_ns=now)
-            pressure.observe(PressureSample(capture.scheduled_ns, capture.observed_ns, *capture.reading.usage),
-                             now_ns=now)
+            pressure.observe(PressureSample(
+                capture.scheduled_ns, capture.observed_ns, *capture.reading.usage, started_ns=capture.started_ns,
+            ), now_ns=now)
         elif capture.reading.status == "unknown":
             pressure.observe(PressureUnknown(capture.scheduled_ns, capture.observed_ns), now_ns=now)
         self._last_pressure_capture = capture.observed_ns

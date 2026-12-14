@@ -319,3 +319,133 @@ matched instrumentation and worker comparisons, measured fairness and demand
 shift, full C10 coverage including hybrid deployment, and the complete P2-G
 matrix with its required repetitions and independent verification. The plan
 records pending settings and blockers; no local smoke or plan clears them.
+
+## P3-05 weighted mode 5 trial commands
+
+Use one clean candidate checkout and a dedicated Linux x86-64 host with
+standard-GIL CPython 3.12. Run each command as the fixture owner with
+`PYTHONPATH="$PWD/src:$PWD"`. Follow the
+[reference environment criteria](../docs/benchmark-reference-environment.md)
+for the primary four-CPU, 4 GiB application scope and disjoint generator
+scope. Place the coordinator, all three API processes and all pool and
+tracker descendants inside the shared application envelope. For Compose,
+use separate application and generator scopes on the same Linux host and
+record the image digests, effective cgroup ancestry and private numeric
+IPv4 network. The commands assume operator-provisioned scopes, enrollment,
+TLS and containment. Pin any external launch manifests and commands in the
+study's environment audit.
+
+Collect an indexed reference preflight in the application namespace with
+the application role visible and in the generator namespace with the
+generator role visible. The same preflight directory may serve both
+roles in a common namespace. The preflight tool exits with its documented
+`BLOCKED` result even when its local checks match. Trial preparation
+requires matching observations for the four-CPU affinity, quota and memory
+and the disjoint generator CPU set, all from the same boot. Use the
+narrow kernel cases supported by the preflight quota decoder. Keep the
+separate host audit of hierarchy, SMT/exclusivity, scheduler applicability,
+transport, executable and kernel versions, and actual descendant placement.
+Record preflight findings and the planned live observations in a sanitized
+UTF-8 audit file.
+
+Run the original non-smoke calibrator for the `primary` envelope under
+the application CPU affinity and make both indexed evidence trees
+available at identical absolute paths in the candidate's launch contexts.
+In the application calibration scope, preregister one deployment at a time.
+
+```sh
+python -m benchmarks.shared_weighted_trial prepare \
+  --deployment native --workloads "$WORKLOADS" --rates "$RATES" \
+  --app-preflight "$APP_PREFLIGHT" --generator-preflight "$GENERATOR_PREFLIGHT" \
+  --audit "$ENVIRONMENT_AUDIT" --seed 305 --output "$STUDY"
+```
+
+Choose `--deployment compose` with independently collected Compose
+calibration and preflights for the Compose study. Each index pins all
+20 traces, including five each of equal primary durations, alternating
+calibrated short and long durations with equal demand, primary duration
+with 8:1:1 demand, and phased idle borrowing. The idle schedule sends
+compute demand to A, then A/B/C, then A/B. The schedule includes 60
+seconds of warmup, at least 180 seconds of measurement and each
+profile's offered load of twice its calibrated saturation rate. Set
+`--duration` during preparation if the offered sample minima require a
+longer run. The frozen `study.json` provides run order and trace digests.
+
+For each planned trial, the operator provisions a new synthetic weighted
+domain and empty coordinator state directory. Use the existing protected
+native or Compose provisioning procedures, adapting the project and
+enrollment configuration as follows.
+
+| Setting | Value |
+| --- | --- |
+| Coordinator schema and policy | `schema_version: 1`, `weighted_policy: true` |
+| Coordinator caps | `global_limit: 3`, `global_queue_limit: 9` |
+| Projects | `project-a`, `project-b`, `project-c` with weights 1, 2, 4 respectively |
+| Each project | `cap: 3`, `queue_limit: 3`, one distinct enrollment |
+| Enrollments | `slot-a`, `slot-b`, `slot-c` with `lanes: 3` and `queue_limit: 3` each |
+| Each API | Three actual executor slots, six waiting slots, three authenticated lanes |
+| Deadlines | Queue 1 s, response 3 s, HTTP client 5 s |
+
+Use unique test-domain credentials and a coordinator certificate valid for
+the numeric IPv4 authority. Bootstrap the protected new ledger explicitly
+with `pycompute-guard coordinator bootstrap --config "$COORDINATOR_CONFIG"`.
+Fixture output must be separate from the preregistration, original
+calibration, credentials and ledger. The coordinator trace directory must
+already exist, be empty and have mode 0700. Start the coordinator in its
+assigned scope and wait for `COORDINATOR_READY`.
+
+```sh
+python -m benchmarks.shared_weighted_trial coordinate \
+  --study "$STUDY" --trial "$TRIAL" --config "$COORDINATOR_CONFIG" \
+  --output "$RUN/coordinator"
+```
+
+Launch three distinct project processes using the following command with each
+project's unique port, enrollment and fresh output directory. Bind to
+numeric loopback in native runs. In Compose, bind only to the operator's
+private numeric IPv4 addresses, with the generator on the private network
+and the app ports unexposed to unrelated clients.
+
+```sh
+python -m benchmarks.shared_weighted_trial serve \
+  --study "$STUDY" --trial "$TRIAL" --project "$PROJECT" \
+  --bind "$APP_ADDRESS" --shared-config "$PROJECT_CONFIG" \
+  --output "$RUN/$PROJECT"
+```
+
+Start the generator once all three project processes are ready. Pass three
+distinct numeric `host:port` values in project A/B/C order. Each project
+verifies its live runtime against the original application calibration before
+accepting measurement traffic. The generator verifies its own disjoint
+affinity and obtains matching trial readiness records from each of the
+three explicit origins before it starts the frozen schedule.
+
+```sh
+python -m benchmarks.shared_weighted_trial generate \
+  --study "$STUDY" --trial "$TRIAL" \
+  --origin "$APP_A_ADDRESS" --origin "$APP_B_ADDRESS" --origin "$APP_C_ADDRESS" \
+  --output "$RUN/load"
+```
+
+After the generator completes, record the project shutdown and worker
+retirement observations. Request graceful shutdown of the three apps and
+wait for each to exit, then request graceful coordinator shutdown and
+positive service join. Keep raw worker intervals, per-app client/claim
+traces, coordinator transactions and generator observations. Separately
+record runtime ancestry and resource samples, including the independently
+observed worker PIDs and affinity. Preserve partial and invalid run
+artifacts with their original results. Retain protected state for any
+unproven shutdown or possible ownership.
+
+The [trace reducer](shared_trace_report.py) validates finalized owner and
+client epochs with the weighted project map. Its built-in weighted
+summary covers the entire submitted owner epoch. For P3-05, independently
+join worker/route evidence and per-claim ownership, verify the actual
+measurement boundaries and exact pre-grant backed FIFO heads, then
+evaluate the measured contiguous windows and skew/idle phases fixed in
+the study. A whole-epoch Jain value cannot establish a measured-region
+window. Classify an equal or mixed trial without 126 contiguous qualifying
+measured opportunities as incomplete. The local descriptive smoke uses a
+different one-slot recipe. This command set does not provision the
+dedicated host, validate the operator's full resource audit, or record any
+release acceptance result.

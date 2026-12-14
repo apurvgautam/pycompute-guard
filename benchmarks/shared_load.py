@@ -429,15 +429,25 @@ async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: 
     """
     endpoints = validate_endpoints(endpoints)
     trace, manifest = load_trace(trace_directory)
+    return await _run_frozen_traffic(endpoints, trace, manifest, output)
+
+
+async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArrival],
+                              manifest: dict[str, Any], output: Path, *,
+                              weighted_runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Send traffic after the caller independently validates the runtime and endpoints."""
     settings = manifest["settings"]
     cap = settings["cap"]
     output.mkdir(parents=True)
-    _write(output / "manifest.json", {"schema_version": 1, "purpose": "local fixture client observation, not reference",
+    purpose = ("weighted mode 5 client observation" if weighted_runtime is not None
+               else "local fixture client observation, not reference")
+    _write(output / "manifest.json", {"schema_version": 1, "purpose": purpose,
                                      "reference_certified": False, "trace_sha256": manifest["trace_sha256"],
                                      "settings": settings, "endpoints": endpoints,
                                      "connection_capacity_per_origin": cap, "common_outstanding_cap": cap,
                                      "actual_send_clock": "start of client request operation, not socket write",
-                                     "server_lifetime": "unobserved; separate fixture drain/reconciliation required"})
+                                     "server_lifetime": "unobserved; separate fixture drain/reconciliation required",
+                                     **({"weighted_runtime": weighted_runtime} if weighted_runtime is not None else {})})
     rows: list[dict[str, Any]] = []
     pending: set[asyncio.Task] = set()
     uncertain = peak = 0

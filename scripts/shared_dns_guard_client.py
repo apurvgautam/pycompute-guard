@@ -89,7 +89,9 @@ def fd_categories(targets: dict[int, str]) -> dict[str, int]:
 def access_mode(proc: Path, fd: int) -> int:
     flags = next(line.split()[1] for line in (proc / 'fdinfo' / str(fd)).read_text().splitlines()
                  if line.startswith('flags:'))
-    return int(flags, 8) & os.O_ACCMODE
+    # fdinfo encodes Linux open flags, including in synthetic fixtures run
+    # on hosts whose os module does not expose O_ACCMODE.
+    return int(flags, 8) & 0o3
 
 
 def tracker_pipe_matches(proc: Path, fd: int, target: str) -> bool:

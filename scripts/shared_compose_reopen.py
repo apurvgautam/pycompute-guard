@@ -51,6 +51,78 @@ class ReopenClient(Client):
         smoke.settings(self.container, self.service)
 
 
+def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
+    """Apply the occupied-restart checks to real guards in a provisioned topology."""
+    committed = []
+
+    def snapshot(stage, active, uncertain, *, startup=False):
+        deadline = time.monotonic() + 20
+        fields = status(check=not startup)
+        while startup and fields is None and time.monotonic() < deadline:
+            time.sleep(.1)
+            fields = status(check=False)
+        require(fields is not None, 'Missing authenticated aggregate status')
+        require(fields['readiness'] == 'READY' and fields['domain_id'] == domain
+                and fields['scope'] == 'aggregate' and fields['global_limit'] == 1,
+                'Unexpected readiness, domain, scope or budget')
+        require((fields['active'], fields['queued'], fields['uncertain']) == (active, 0, uncertain),
+                f'Unexpected committed counts at {stage}')
+        committed.append({'stage': stage, **{key: fields[key] for key in
+                          ('global_limit', 'active', 'queued', 'uncertain')}})
+
+    def lane(label, seq, state, uncertain, reason=None, origin=None):
+        fields = status('python', '-c', SLOT_STATUS, f'slot-{label}')
+        require(fields is not None and fields['slot_id'] == f'slot-{label}' and fields['generation'] == 1
+                and fields['registration_status'] == 'ACTIVE' and fields['uncertain'] == int(uncertain),
+                'Unexpected authenticated slot identity or uncertain scope')
+        rows = fields['items']
+        actual = (rows[0]['lane'], rows[0]['seq'], rows[0]['state'], rows[0]['uncertain'],
+                  rows[0]['reason'], rows[0]['origin'])
+        require(len(rows) == 1 and actual == (1, seq, state, uncertain, reason, origin),
+                f'Unexpected committed lane state for {label}/{seq}: {actual}')
+        committed.append({'slot': f'slot-{label}', 'generation': fields['generation'],
+                          **{key: rows[0][key] for key in
+                             ('lane', 'seq', 'state', 'uncertain', 'reason', 'origin')}})
+
+    holder.signal('original.go')
+    original = holder.expect('started', 'original')
+    lane(holder.label, 1, 'GRANTED', False)
+    snapshot('before_stop', 1, 0)
+    restart_evidence = restart()
+    require(holder.alive() and contender.alive(), 'App processes did not survive coordinator reopen')
+    snapshot('after_reopen', 1, 1, startup=True)
+    lane(holder.label, 1, 'GRANTED', True)
+
+    contender.signal('reject.go')
+    require(contender.expect('rejected', 'reject')['no_worker'], 'Uncertain charge allowed contender work')
+    lane(contender.label, 1, 'REJECTED', False, 'CAPACITY')
+    snapshot('after_contender', 1, 1)
+    holder.signal('original.release')
+    settled = holder.expect('result', 'original')
+    require(settled['exact_ack'] and settled['worker_pid'] == original['worker_pid'],
+            'Missing exact original terminal acknowledgement or original worker result')
+    lane(holder.label, 1, 'SETTLED', False, 'RETIRED', 'CLIENT')
+    snapshot('after_settlement', 0, 0)
+
+    holder.signal('fresh.go')
+    fresh = holder.expect('started', 'fresh')
+    require(all(fresh[key] == original[key] for key in ('worker_pid', 'worker_start_ticks')),
+            'Expected same worker after restart and settlement')
+    lane(holder.label, 2, 'GRANTED', False)
+    holder.signal('fresh.release')
+    holder.expect('result', 'fresh')
+    lane(holder.label, 2, 'SETTLED', False, 'RETIRED', 'CLIENT')
+    snapshot('after_fresh', 0, 0)
+    for client in (holder, contender):
+        client.signal('close')
+        closed = client.expect('closed')
+        require(closed['reaped_workers'] == ([original['worker_pid']] if client is holder else []),
+                'Unexpected physical worker retirement record')
+        client.finish()
+    return {'committed': committed, 'clients': {holder.label: holder.events, contender.label: contender.events},
+            'restart': restart_evidence}
+
+
 def exercise(smoke: DnsComposeSmoke, parent: Path) -> dict:
     run(sys.executable, str(EXAMPLE / 'provision.py'), str(smoke.root))
     smoke.compose('config', '--quiet')
@@ -75,84 +147,25 @@ def exercise(smoke: DnsComposeSmoke, parent: Path) -> dict:
     container_ids = {smoke.inspect(c)['Id'] for c in (coordinator, a.container, b.container)}
     require(set(smoke.net()['Containers']) == container_ids, 'Unexpected app network peers')
 
-    committed = []
+    def restart():
+        smoke.compose('stop', 'coordinator', timeout=50)
+        smoke.wait_exit(coordinator, 'coordinator before reopen')
+        require(a.alive() and b.alive(), 'App containers did not survive coordinator stop')
+        smoke.compose('start', 'coordinator')
+        require(smoke.container('coordinator') == coordinator, 'Coordinator container unexpectedly replaced')
+        smoke.settings(coordinator, 'coordinator')
+        require(smoke.state(coordinator)['StartedAt'] != old_started_at, 'No distinct coordinator start')
+        require(ledger.stat().st_dev == old_file.st_dev and ledger.stat().st_ino == old_file.st_ino,
+                'The protected ledger file changed across reopen')
+        require(set(smoke.net()['Containers']) == container_ids, 'Unexpected reopened network peers')
 
-    def snapshot(stage, active, uncertain, *, startup=False):
-        deadline = time.monotonic() + 20
-        fields = smoke.status(check=not startup)
-        while startup and fields is None and time.monotonic() < deadline:
-            time.sleep(.1)
-            fields = smoke.status(check=False)
-        require(fields is not None, 'Missing authenticated aggregate status')
-        domain = json.loads((smoke.root / 'operator' / 'observe.json').read_text())['domain_id']
-        require(fields['readiness'] == 'READY' and fields['domain_id'] == domain
-                and fields['scope'] == 'aggregate' and fields['global_limit'] == 1,
-                'Unexpected readiness, domain, scope or budget')
-        require((fields['active'], fields['queued'], fields['uncertain']) == (active, 0, uncertain),
-                f'Unexpected committed counts at {stage}')
-        committed.append({'stage': stage, **{key: fields[key] for key in
-                          ('global_limit', 'active', 'queued', 'uncertain')}})
-
-    def lane(label, seq, state, uncertain, reason=None, origin=None):
-        fields = smoke.status('python', '-c', SLOT_STATUS, f'slot-{label}')
-        require(fields is not None and fields['slot_id'] == f'slot-{label}' and fields['generation'] == 1
-                and fields['registration_status'] == 'ACTIVE' and fields['uncertain'] == int(uncertain),
-                'Unexpected authenticated slot identity or uncertain scope')
-        rows = fields['items']
-        actual = (rows[0]['lane'], rows[0]['seq'], rows[0]['state'], rows[0]['uncertain'],
-                  rows[0]['reason'], rows[0]['origin'])
-        require(len(rows) == 1 and actual == (1, seq, state, uncertain, reason, origin),
-                f'Unexpected committed lane state for {label}/{seq}: {actual}')
-        committed.append({'slot': f'slot-{label}', 'generation': fields['generation'],
-                          **{key: rows[0][key] for key in
-                             ('lane', 'seq', 'state', 'uncertain', 'reason', 'origin')}})
-
-    a.signal('original.go')
-    original = a.expect('started', 'original')
-    lane('a', 1, 'GRANTED', False)
-    snapshot('before_stop', 1, 0)
-    smoke.compose('stop', 'coordinator', timeout=50)
-    smoke.wait_exit(coordinator, 'coordinator before reopen')
-    require(a.alive() and b.alive(), 'App containers did not survive coordinator stop')
-    smoke.compose('start', 'coordinator')
-    require(smoke.container('coordinator') == coordinator, 'Coordinator container unexpectedly replaced')
-    smoke.settings(coordinator, 'coordinator')
-    require(smoke.state(coordinator)['StartedAt'] != old_started_at, 'No distinct coordinator start')
-    require(ledger.stat().st_dev == old_file.st_dev and ledger.stat().st_ino == old_file.st_ino,
-            'The protected ledger file changed across reopen')
-    require(set(smoke.net()['Containers']) == container_ids, 'Unexpected reopened network peers')
-    snapshot('after_reopen', 1, 1, startup=True)
-    lane('a', 1, 'GRANTED', True)
-
-    b.signal('reject.go')
-    require(b.expect('rejected', 'reject')['no_worker'], 'Uncertain charge allowed contender work')
-    lane('b', 1, 'REJECTED', False, 'CAPACITY')
-    snapshot('after_contender', 1, 1)
-    a.signal('original.release')
-    settled = a.expect('result', 'original')
-    require(settled['exact_ack'] and settled['worker_pid'] == original['worker_pid'],
-            'Missing exact original terminal acknowledgement or original worker result')
-    lane('a', 1, 'SETTLED', False, 'RETIRED', 'CLIENT')
-    snapshot('after_settlement', 0, 0)
-
-    a.signal('fresh.go')
-    require(a.expect('started', 'fresh')['worker_pid'] == original['worker_pid'],
-            'Expected same worker after restart and settlement')
-    lane('a', 2, 'GRANTED', False)
-    a.signal('fresh.release')
-    a.expect('result', 'fresh')
-    lane('a', 2, 'SETTLED', False, 'RETIRED', 'CLIENT')
-    snapshot('after_fresh', 0, 0)
-    for client in (a, b):
-        client.signal('close')
-        client.expect('closed')
-        client.finish()
+    domain = json.loads((smoke.root / 'operator' / 'observe.json').read_text())['domain_id']
+    report = verify_reopen(smoke.status, a, b, restart, domain=domain)
     smoke.drained()
     smoke.closed_slots()
     smoke.compose('stop', 'coordinator', timeout=50)
     smoke.wait_exit(coordinator, 'coordinator after normal drain')
-    return {'scope': __doc__, 'committed': committed,
-            'clients': {'a': a.events, 'b': b.events},
+    return {'scope': __doc__, 'committed': report['committed'], 'clients': report['clients'],
             'owner_stopped_and_restarted': True, 'same_ledger_file': True,
             'internal_network': True, 'both_generations_closed': True}
 

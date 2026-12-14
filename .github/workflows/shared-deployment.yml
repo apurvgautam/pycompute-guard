@@ -29,6 +29,33 @@ jobs:
         run: python -m pip freeze
       - name: Exercise real independent native app and coordinator processes
         run: python scripts/shared_deployment_smoke.py native --machine x86_64
+      - name: Exercise an occupied public guard across a native restart
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-native-reopen-XXXXXXXX")"
+          python scripts/shared_native_reopen.py --machine x86_64 \
+            --report "$evidence/report.json" > "$evidence/process.log" 2>&1
+          python scripts/shared_c10_summary.py restart native "$evidence/report.json"
+          echo 'Occupied public guard native reopen witness PASS (noncertifying).'
+      - name: Exercise native operator recovery after verified fixture retirement
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-native-recovery-XXXXXXXX")"
+          python scripts/shared_deployed_recovery.py native --machine x86_64 \
+            --report "$evidence/report.jsonl" --diagnostics "$evidence/stages.txt" \
+            > "$evidence/process.log" 2>&1 || {
+              result=$?
+              python scripts/shared_c10_summary.py failure native "$evidence/stages.txt"
+              exit "$result"
+            }
+          python scripts/shared_c10_summary.py recovery native "$evidence/report.jsonl"
+          echo 'Native operator recovery after fixture retirement PASS (noncertifying).'
 
   compose:
     name: Internal Compose bridge x86-64 (functional only)
@@ -122,6 +149,37 @@ jobs:
           # smoke.py owns cleanup of its exact container/network IDs. Leave
           # synthetic protected fixture files in HOME; no artifact upload,
           # recovery/reset, broad pruning or external state services.
+      - name: Exercise occupied public guards across both hybrid restart directions
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-hybrid-reopen-XXXXXXXX")"
+          python -m scripts.shared_hybrid_reopen \
+            --image "$PCG_HYBRID_IMAGE" --subnet "$PCG_HYBRID_SUBNET" --gateway "$PCG_HYBRID_GATEWAY" \
+            --report "$evidence/report.json" > "$evidence/process.log" 2>&1
+          python scripts/shared_c10_summary.py restart hybrid "$evidence/report.json"
+          echo 'Occupied hybrid coordinator reopen witness PASS in both directions (noncertifying).'
+      - name: Exercise operator recovery in both hybrid directions
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-hybrid-recovery-XXXXXXXX")"
+          python scripts/shared_deployed_recovery.py hybrid --machine x86_64 \
+            --image "$PCG_HYBRID_IMAGE" --subnet "$PCG_HYBRID_SUBNET" --gateway "$PCG_HYBRID_GATEWAY" \
+            --report "$evidence/report.jsonl" --diagnostics "$evidence/stages.txt" \
+            > "$evidence/process.log" 2>&1 || {
+              result=$?
+              python scripts/shared_c10_summary.py failure hybrid "$evidence/stages.txt"
+              exit "$result"
+            }
+          python scripts/shared_c10_summary.py recovery hybrid "$evidence/report.jsonl"
+          echo 'Both hybrid operator recovery directions after fixture retirement PASS (noncertifying).'
 
   dns-hybrid:
     name: Mixed numeric and DNS x86-64 witness (functional only)
@@ -227,4 +285,22 @@ jobs:
           python scripts/shared_compose_reopen.py --machine x86_64 \
             --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
             > "$evidence/process.log" 2>&1
+          python scripts/shared_c10_summary.py restart compose "$evidence/report.json"
           echo 'Occupied public guard Compose reopen witness PASS (noncertifying).'
+      - name: Exercise internal Compose operator recovery after verified fixture retirement
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-compose-recovery-XXXXXXXX")"
+          python scripts/shared_deployed_recovery.py compose --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.jsonl" \
+            --diagnostics "$evidence/stages.txt" > "$evidence/process.log" 2>&1 || {
+              result=$?
+              python scripts/shared_c10_summary.py failure compose "$evidence/stages.txt"
+              exit "$result"
+            }
+          python scripts/shared_c10_summary.py recovery compose "$evidence/report.jsonl"
+          echo 'Internal Compose operator recovery after fixture retirement PASS (noncertifying).'

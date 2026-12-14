@@ -1,4 +1,4 @@
-"""Container-side worker and RPC observations for the private Compose reopen witness."""
+"""Shared client worker and RPC observations for occupied reopen witnesses."""
 from __future__ import annotations
 
 import asyncio
@@ -12,8 +12,12 @@ from pycompute_guard import ComputeGuard, GuardConfig, OverloadedError, RunOptio
 from pycompute_guard._coordinator_protocol import ErrorCode, Operation, Result
 from pycompute_guard._shared_rpc import _SharedRpc
 
-from shared_dns_guard_client import until, work
-from shared_dns_witness import embedded_dns_preflight, require
+if __package__:
+    from .shared_dns_guard_client import until, work
+    from .shared_dns_witness import embedded_dns_preflight, require
+else:
+    from shared_dns_guard_client import until, work
+    from shared_dns_witness import embedded_dns_preflight, require
 
 
 async def client(config_file: Path, root: Path, role: str) -> None:
@@ -26,12 +30,17 @@ async def client(config_file: Path, root: Path, role: str) -> None:
     require((config.acquire_url, config.observe_url, config.settlement_url) ==
             tuple(f'https://coordinator:{port}' for port in (8743, 8744, 8745)),
             'Unexpected coordinator origins')
+    await reopen(config, root, role)
+
+
+async def reopen(config: SharedConfig, root: Path, role: str) -> None:
+    require(role in {'holder', 'contender'}, 'Unexpected client role')
     guard = ComputeGuard(GuardConfig(max_workers=1, max_queue=1, queue_timeout=None,
                                      response_timeout=90), shared=config)
     original = _SharedRpc.run
     expected_fields = None
     acknowledged = asyncio.Event()
-    workers = set()
+    workers = {}
 
     def emit(event, **data):
         print(json.dumps({'event': event, 'project': config.project_id,
@@ -82,8 +91,11 @@ async def client(config_file: Path, root: Path, role: str) -> None:
             pid = started['pid']
             require(pid != os.getpid() and started['ppid'] == os.getpid(),
                     'Unrelated worker process')
-            workers.add(pid)
-            emit('started', job=name, worker_pid=pid)
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            parent_pid, start_ticks = int(stat[1]), int(stat[19])
+            require(parent_pid == os.getpid() and workers.setdefault(pid, start_ticks) == start_ticks,
+                    'Unexpected kernel worker identity')
+            emit('started', job=name, worker_pid=pid, worker_start_ticks=start_ticks)
             result = await running
             require((result['pid'], result['value']) == (pid, value), 'Unexpected worker result')
             if name == 'original':

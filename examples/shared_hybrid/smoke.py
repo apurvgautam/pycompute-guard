@@ -13,7 +13,10 @@ import subprocess
 import sys
 import time
 
-from provision import bridge_values, check_directory, provision, require_native_linux
+if __package__:
+    from .provision import bridge_values, check_directory, provision, require_native_linux
+else:
+    from provision import bridge_values, check_directory, provision, require_native_linux
 
 
 APP = Path(__file__).parent.parent / "shared_native" / "app.py"
@@ -182,7 +185,7 @@ class Fixture:
         # No bootstrap path for any pre-existing or uncertain domain.
         config = str(self.root / "coordinator/config.json")
         capture([*CLI, "bootstrap", "--config", config], timeout=30)
-        self.server = self.launch([*CLI, "serve", "--config", config], "coordinator.log")
+        self.start_coordinator("coordinator.log")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             self.check_server()
@@ -194,13 +197,7 @@ class Fixture:
             self.drained(result)
             # Verify the three actual listening endpoints are the exact native
             # bridge address and not a wildcard/loopback/public interface.
-            listeners = capture(["ss", "-H", "-ltn"]).splitlines()
-            endpoints = [line.split()[3] for line in listeners if len(line.split()) >= 5]
-            for port in self.ports:
-                require(f"{self.gateway}:{port}" in endpoints
-                        and not any(endpoint in endpoints for endpoint in
-                                    (f"0.0.0.0:{port}", f"*:{port}", f"[::]:{port}")),
-                        "Expected exact native private listener")
+            self.check_listeners()
             print("Coordinator READY; fresh committed snapshot active=queued=uncertain=0", flush=True)
             return
         raise RuntimeError("Coordinator did not reach READY")
@@ -208,7 +205,22 @@ class Fixture:
     def check_server(self) -> None:
         require(self.server is not None and self.server.poll() is None, "Coordinator exited early")
 
-    def status(self, slot: str | None = None) -> dict:
+    def start_coordinator(self, filename: str) -> subprocess.Popen:
+        require(self.server is None or self.server.poll() is not None, "Coordinator still running")
+        self.server = self.launch([*CLI, "serve", "--config",
+                                   str(self.root / "coordinator/config.json")], filename)
+        return self.server
+
+    def check_listeners(self) -> None:
+        listeners = capture(["ss", "-H", "-ltn"]).splitlines()
+        endpoints = [line.split()[3] for line in listeners if len(line.split()) >= 5]
+        for port in self.ports:
+            require(f"{self.gateway}:{port}" in endpoints
+                    and not any(endpoint in endpoints for endpoint in
+                                (f"0.0.0.0:{port}", f"*:{port}", f"[::]:{port}")),
+                    "Expected exact native private listener")
+
+    def status(self, slot: str | None = None, *, allow_uncertain: bool = False) -> dict:
         self.check_server()
         args = [*CLI, "status", "--observe-url", self.observe["observe_url"],
                 "--domain-id", self.observe["domain_id"],
@@ -220,7 +232,8 @@ class Fixture:
         result = data["result"]
         require(data["status"] == "ok" and result["domain_id"] == self.observe["domain_id"]
                 and result["readiness"] == "READY" and result["budget_source"] == "OPERATOR_EXPLICIT"
-                and result["uncertain"] == 0 and 0 <= result["active"] <= 1
+                and 0 <= result["uncertain"] <= (result["active"] if allow_uncertain else 0)
+                and 0 <= result["active"] <= 1
                 and 0 <= result["queued"] <= (1 if slot else 2),
                 "Unexpected committed status")
         if slot:
@@ -242,18 +255,27 @@ class Fixture:
                                    "--seconds", str(seconds)], f"native-{round_no}.log")
             self.native.append(process)
             return process
-        name = f"pcg-hybrid-{self.nonce}-{round_no}"
+        return self.start_container(
+            ["--seconds", str(seconds)], f"container-{round_no}.log", str(round_no))
+
+    def start_container_command(self, args: list[str], log_filename: str) -> str:
+        return self.start_container(["/example/verify_mounts.py", "app", *args],
+                                    log_filename, str(len(self.containers)), entrypoint=("--entrypoint", "python"))
+
+    def start_container(self, args: list[str], log_filename: str, suffix: str, *,
+                        entrypoint: tuple[str, ...] = ()) -> str:
+        name = f"pcg-hybrid-{self.nonce}-{suffix}"
         identity = object_id(docker(
             "create", "--name", name, "--label", f"{LABEL}={self.nonce}", "--pull", "never",
             "--network", self.network, "--user", f"{os.geteuid()}:{os.getegid()}",
             "--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--ipc", "private", "--cgroupns", "private", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m",
             "--mount", f"type=bind,src={self.root / 'container'},dst=/enrollment,readonly",
-            self.image, "--seconds", str(seconds),
+            *entrypoint, self.image, *args,
         ))
         # Register the returned ID immediately so verification failures still
         # clean up the owned container, never other workloads.
-        self.containers[identity] = f"container-{round_no}.log"
+        self.containers[identity] = log_filename
         verify_container(identity, self.nonce, self.network, self.root, self.image)
         docker("start", identity)
         networks = inspect("container", identity)["NetworkSettings"]["Networks"]

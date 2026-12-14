@@ -351,6 +351,14 @@ UTF-8 audit file.
 Run the original non-smoke calibrator for the `primary` envelope under
 the application CPU affinity and make both indexed evidence trees
 available at identical absolute paths in the candidate's launch contexts.
+Use the study's deployment name for the rate stage.
+
+```sh
+python -m benchmarks.calibrate workload --output "$CALIBRATION/workload"
+python -m benchmarks.calibrate rates --workloads "$CALIBRATION/workload/workloads.json" \
+  --deployment native --envelope primary --output "$CALIBRATION/rates"
+```
+
 In the application calibration scope, preregister one deployment at a time.
 
 ```sh

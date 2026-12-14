@@ -43,6 +43,9 @@ def test_weighted_coordinator_profile_requires_actual_config():
     with pytest.raises(ValueError, match="caps or weight"):
         wrong_weight = replace(project, weight=3)
         weighted._validate_coordinator(replace(fixture, projects=(wrong_weight, *fixture.projects[1:])), plan)
+    with pytest.raises(ValueError, match="weighted-only"):
+        object.__setattr__(fixture, "pressure", object())
+        weighted._validate_coordinator(fixture, plan)
 
 
 @pytest.mark.parametrize("origin", ("localhost:8000", "0.0.0.0:8000", "127.0.0.1:08000",

@@ -47,11 +47,15 @@ TRACE_CAPACITY = 1_000_000
 PRIVATE_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
+class UnsupportedHost(ValueError):
+    """Raised before processing any operator inputs in an unsupported runtime."""
+
+
 def _host() -> None:
-    inputs.require(sys.platform == "linux" and platform.machine() == "x86_64"
-                   and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12)
-                   and not sysconfig.get_config_var("Py_GIL_DISABLED") and os.geteuid() != 0,
-                   "weighted trials require non-root Linux x86-64 standard-GIL CPython 3.12")
+    if (sys.platform != "linux" or platform.machine() != "x86_64"
+            or sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12)
+            or sysconfig.get_config_var("Py_GIL_DISABLED") or os.geteuid() == 0):
+        raise UnsupportedHost("Weighted trials require non-root Linux x86-64 standard-GIL CPython 3.12.")
 
 
 def _candidate() -> dict[str, Any]:
@@ -293,7 +297,7 @@ def _slot(project: str) -> str:
 def _validate_coordinator(conf: CoordinatorConfig, plan: dict[str, Any]) -> None:
     inputs.require(conf.weighted_policy is True and conf.global_limit == plan["mode"]["global"]["G"]
                    and conf.global_queue_limit == plan["mode"]["global"]["B"] and conf.dns_slot_id is None
-                   and getattr(conf, "adaptive_admission", None) in (None, False)
+                   and getattr(conf, "pressure", None) is None
                    and [project.id for project in conf.projects] == list(PROJECTS),
                    "coordinator must use the weighted-only mode 5 policy")
     _host_address(conf.transport.bind_host, plan["deployment"])
@@ -435,6 +439,9 @@ def main(argv: list[str] | None = None) -> int:
         args["addresses"] = args.pop("origin")
         summary = asyncio.run(generate(**args))
         return 0 if summary["valid_client_observation"] else 1
+    except UnsupportedHost as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except (ComputeGuardError, OSError, ValueError, KeyError, TypeError,
             subprocess.SubprocessError, httpx.HTTPError) as exc:
         # Private paths, config contents and HTTP payloads are omitted here.

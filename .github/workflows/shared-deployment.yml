@@ -126,7 +126,7 @@ jobs:
   dns-hybrid:
     name: Mixed numeric and DNS x86-64 witness (functional only)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
@@ -174,3 +174,32 @@ jobs:
           # lifecycle, and builds without network access using the wheelhouse.
           # Never upload enrollment, ledger or private process logs.
           python scripts/shared_dns_hybrid.py --wheelhouse "$WHEELHOUSE"
+      - name: Exercise actual public guards over the internal DNS bridge (noncertifying)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -c 'from pathlib import Path; import pycompute_guard; assert not Path(pycompute_guard.__file__).resolve().is_relative_to(Path.cwd())'
+          evidence="$(mktemp -d "$HOME/.pcg-deployed-dns-compose-XXXXXXXX")"
+          chmod 700 "$evidence"
+          # Keep full subprocess diagnostics and evidence private, including on
+          # failure; only the fixed result below goes to hosted CI logs.
+          python scripts/shared_dns_guard_deployment.py compose --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
+            > "$evidence/process.log" 2>&1
+          echo 'Public guard deployment Compose DNS contention/cancel/settlement witness PASS (noncertifying).'
+      - name: Exercise actual native and container public guards (noncertifying)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-deployed-dns-hybrid-XXXXXXXX")"
+          chmod 700 "$evidence"
+          python scripts/shared_dns_guard_deployment.py hybrid --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
+            > "$evidence/process.log" 2>&1
+          echo 'Public guard deployment native-loopback/DNS contention/cancel/settlement witness PASS (noncertifying).'

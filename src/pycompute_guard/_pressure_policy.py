@@ -202,7 +202,8 @@ class PressureController:
         started_ns = observed_ns if actual_start is None else actual_start
         if (type(observed_ns) is not int or type(started_ns) is not int
                 or not observation.scheduled_ns <= started_ns <= observed_ns
-                or observed_ns - observation.scheduled_ns >= _SAMPLE_NS
+                or started_ns - observation.scheduled_ns >= _SAMPLE_NS
+                or observed_ns - started_ns >= _SAMPLE_NS
                 or not 0 <= now_ns - observed_ns <= _MAX_AGE_NS):
             return None
         return started_ns

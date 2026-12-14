@@ -268,6 +268,25 @@ def test_captures_spaced_a_second_apart_tolerate_read_and_owner_jitter() -> None
                        now_ns=delivered) == (2 if slot == 5 else 1)
 
 
+@pytest.mark.parametrize(
+    ("start_offset", "duration", "final_limit"),
+    [
+        pytest.param(990_000_000, 20_000_000, 2, id="read-crosses-slot-end"),
+        pytest.param(NS, 20_000_000, 1, id="start-in-next-slot"),
+        pytest.param(10_000_000, NS, 1, id="read-takes-a-full-interval"),
+    ],
+)
+def test_capture_slot_is_checked_at_start_and_duration_is_checked_at_completion(
+    start_offset: int, duration: int, final_limit: int,
+) -> None:
+    controller = _verified()
+    for slot in range(1, 6):
+        started = slot * NS + start_offset
+        observed = started + duration
+        assert _sample(controller, slot, started_ns=started, observed_ns=observed,
+                       now_ns=observed + 30_000_000) == (final_limit if slot == 5 else 1)
+
+
 def test_close_capture_starts_break_a_run_even_with_regular_owner_delivery() -> None:
     controller = _verified()
     for slot in range(1, 6):

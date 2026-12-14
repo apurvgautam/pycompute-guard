@@ -105,11 +105,14 @@ def _local(guard, *, active, waiting):
     assert guard._queue_capacity == 1
     assert len(guard._active) == active
     assert len(guard._waiting) == waiting
+    assert guard._active_estimated_bytes == active * (guard.config.default_estimated_bytes or 0)
 
 
-def _guard(fixture, name):
+def _guard(fixture, name, *, memory):
+    budget, default = ({"slot-a": (10, 7), "slot-b": (20, 11)}[name] if memory else (None, None))
     return ComputeGuard(
-        GuardConfig(max_workers=1, max_queue=1, queue_timeout=None),
+        GuardConfig(max_workers=1, max_queue=1, queue_timeout=None,
+                    memory_budget_bytes=budget, default_estimated_bytes=default),
         shared=SharedConfig(
             **fixture.urls,
             domain_id=fixture.config.domain_id, project_id=f"project-{name[-1]}",
@@ -120,9 +123,13 @@ def _guard(fixture, name):
 
 @pytest.mark.asyncio
 async def test_real_guards_compete_cancel_settle_and_close(service):
+    await exercise_real_guards(service, memory=False)
+
+
+async def exercise_real_guards(service, *, memory):
     fixture, service_process, stop, receiver = service
     before = {p.pid for p in multiprocessing.active_children()}
-    a, b = (_guard(fixture, name) for name in ("slot-a", "slot-b"))
+    a, b = (_guard(fixture, name, memory=memory) for name in ("slot-a", "slot-b"))
     a_marker, cancelled_marker, nowait_marker, b_marker = (
         fixture.directory / name for name in ("worker-a", "cancelled", "nowait", "worker-b")
     )
@@ -179,8 +186,9 @@ async def test_real_guards_compete_cancel_settle_and_close(service):
                 # Explicit nowait must never submit or spend W while another
                 # project owns the sole global grant, but is actually sent to
                 # the coordinator (a sequenced remote capacity rejection).
+                nowait = RunOptions(queue_timeout=0, estimated_bytes=b.config.memory_budget_bytes)
                 with pytest.raises(OverloadedError):
-                    await b.run_with(RunOptions(queue_timeout=0), _blocking_work, str(nowait_marker), 30)
+                    await b.run_with(nowait, _blocking_work, str(nowait_marker), 30)
                 rejected = await _row(fixture, "slot-b", "REJECTED")
                 assert (rejected["seq"], rejected["wait_ms"], rejected["reason"]) == (2, 0, "CAPACITY")
                 assert not nowait_marker.exists()

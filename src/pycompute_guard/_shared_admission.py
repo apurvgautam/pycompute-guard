@@ -54,19 +54,20 @@ def admission_deadlines(
 
 def admission_mode(
     *, waiting: int, queue_capacity: int, active: int, slots: int, lanes: int,
-    older_unclaimed: bool, queue_nowait: bool,
+    older_unclaimed: bool, queue_nowait: bool, memory_available: bool = True,
 ) -> AdmissionMode:
     """Choose how to charge an arrival, after purge/promotion and gate checks.
 
     The owner supplies W (including ordinary preclaims, not just FIFO length),
     Q, A (all occupied claims, not just submitted work), S, L, and whether any
     older eligible unclaimed waiter remains. Existing claimed waiters do not
-    compete for another pair. Capacity rejection precedes zero response expiry.
+    compete for another pair. Immediate claims also require sufficient bytes.
+    Capacity rejection precedes zero response expiry.
     """
     assert 0 <= waiting <= queue_capacity
     assert 0 <= active <= min(slots, lanes)
     assert not older_unclaimed or waiting > 0
-    immediate = active < min(slots, lanes) and not older_unclaimed
+    immediate = active < min(slots, lanes) and not older_unclaimed and memory_available
     full = waiting == queue_capacity
 
     if full:

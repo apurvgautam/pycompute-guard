@@ -90,6 +90,7 @@ class ComputeGuard:
         self._teardown: asyncio.Task[None] | None = None
         self._workers: set[int] = set()
         self._slots = 0
+        self._active_estimated_bytes = 0
         self._queue_capacity = 0
         self._trace: _GuardTrace | None = None
         self._shared_trace: _SharedClientTrace | None = None
@@ -251,6 +252,8 @@ class ComputeGuard:
         if record in self._active:
             assert record.phase is _ClaimPhase.RETIRED and record.retirement is not None
             del self._active[record]
+            self._active_estimated_bytes -= record.estimated_bytes or 0
+            assert self._active_estimated_bytes >= 0
             record.phase = _ClaimPhase.RELEASED
             self._event("retire", record, reason)
 
@@ -421,6 +424,7 @@ class ComputeGuard:
                 or (fn.__module__ == "__main__" and
                     (not isinstance(main_file, str) or main_file.startswith("<")))):
             raise InvalidCallableError("Expected an importable synchronous module-level function")
+        estimated_bytes = self._resolve_estimated_bytes(options.estimated_bytes)
         loop = asyncio.get_running_loop()
         now = loop.time()
         queue_timeout = self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout
@@ -448,6 +452,7 @@ class ComputeGuard:
                     active=len(self._active), slots=self._slots, lanes=self._shared.capacity,
                     older_unclaimed=any(item.phase is _ClaimPhase.UNCLAIMED for item in self._waiting),
                     queue_nowait=queue_timeout == 0,
+                    memory_available=self._fits_memory(estimated_bytes),
                 )
             except (OverloadedError, QueueTimeoutError) as rejection:
                 self._event("reject", reason=self._error_reason(rejection), key=key)
@@ -455,7 +460,8 @@ class ComputeGuard:
             now = loop.time()
             result: asyncio.Future[tuple[Any, Exception | None]] = loop.create_future()
             record = Record(fn, args, kwargs, result, deadline(now, queue_timeout),
-                            deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0)
+                            deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0,
+                            estimated_bytes=estimated_bytes)
             try:
                 check_admission(record, mode, now=now)
             except (QueueTimeoutError, ResponseTimeoutError) as rejection:
@@ -482,7 +488,8 @@ class ComputeGuard:
             if error is not None:
                 raise error
             return cast(R, value)
-        immediate = len(self._active) < self._slots and not self._waiting
+        immediate = (len(self._active) < self._slots and not self._waiting
+                     and self._fits_memory(estimated_bytes))
         if not immediate and len(self._waiting) >= self._queue_capacity:
             self._event("reject", reason="overloaded", key=key)
             raise OverloadedError("Compute capacity unavailable")
@@ -490,7 +497,7 @@ class ComputeGuard:
         q = deadline(now, queue_timeout)
         r = deadline(now, response_timeout)
         record = Record(fn, args, kwargs, loop.create_future(), q, r, key,
-                        queue_nowait=queue_timeout == 0)
+                        queue_nowait=queue_timeout == 0, estimated_bytes=estimated_bytes)
         expired = record.expiry(now, immediate=immediate)
         if expired is not None:
             if self._trace is not None:
@@ -512,11 +519,33 @@ class ComputeGuard:
             raise error
         return cast(R, value)
 
+    def _resolve_estimated_bytes(self, estimate: int | None) -> int | None:
+        budget = self._config.memory_budget_bytes
+        if budget is None:
+            if estimate is not None:
+                raise ConfigurationError("estimated_bytes requires memory_budget_bytes")
+            return None
+        if estimate is None:
+            estimate = self._config.default_estimated_bytes
+        if estimate is None:
+            raise ConfigurationError("A memory budget requires a task estimate or default_estimated_bytes")
+        if type(estimate) is not int or not 1 <= estimate <= budget:
+            raise ConfigurationError("estimated_bytes must be within memory_budget_bytes")
+        return estimate
+
+    def _fits_memory(self, estimate: int | None) -> bool:
+        budget = self._config.memory_budget_bytes
+        if budget is None:
+            return estimate is None
+        return estimate is not None and estimate <= budget - self._active_estimated_bytes
+
     def _reserve(self, record: Record) -> None:
-        """Occupy a local claim, without authorizing a control command."""
+        """Occupy a local slot and charge its estimated bytes before dispatch."""
         assert record.phase is _ClaimPhase.UNCLAIMED and not record.result.done()
         assert len(self._active) < self._slots and self._state == "ready"
+        assert self._fits_memory(record.estimated_bytes)
         self._active[record] = None
+        self._active_estimated_bytes += record.estimated_bytes or 0
         record.phase = _ClaimPhase.PRECLAIM
 
     def _authorize_dispatch(self, record: Record, *, time: float, immediate: bool = False) -> bool:
@@ -591,14 +620,17 @@ class ComputeGuard:
                     self._withdraw(record)
         while (self._state == "ready" and self._shared is None
                and self._waiting and len(self._active) < self._slots):
-            record, _ = self._waiting.popitem(last=False)
+            record = next(iter(self._waiting))
             reserve_at = self._loop.time()
             error = record.expiry(reserve_at)
             if error is not None:
-                self._event("queue_removed", record, "expiry")
+                self._remove_waiting(record, "expiry")
                 self._deliver(record, error=error)
-            else:
+            elif self._fits_memory(record.estimated_bytes):
+                del self._waiting[record]
                 self._claim(record, time=reserve_at)
+            else:
+                break
         if self._shared is not None:
             from ._shared_admission import AdmissionMode
 
@@ -613,8 +645,10 @@ class ComputeGuard:
                 if error is not None:
                     self._remove_waiting(older, "expiry")
                     self._deliver(older, error=error)
-                else:
+                elif self._fits_memory(older.estimated_bytes):
                     self._shared.claim(older, AdmissionMode.WAIT, reserve_at)
+                else:
+                    break
             self._shared.drive()
         if (self._state == "ready" and self._pending and not self._busy
                 and (self._shared is None or self._shared.gate)):

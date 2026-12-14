@@ -5,13 +5,37 @@ from concurrent.futures.process import BrokenProcessPool
 import pytest
 
 from pycompute_guard import (
-    ComputeGuard, GuardConfig, InvalidCallableError, SerializationError,
+    ComputeGuard, GuardConfig, InvalidCallableError, RunOptions, SerializationError,
     WorkerError, UnavailableError,
 )
 
 
 def work(value, *, offset):
     return os.getpid(), value + offset
+
+
+def work_with_estimate(value, *, estimated_bytes):
+    return os.getpid(), value + estimated_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 10])
+async def test_spawn_preserves_callable_estimated_bytes_keyword(budget):
+    default = 7 if budget else None
+    async with asyncio.timeout(15):
+        async with ComputeGuard(GuardConfig(
+            max_workers=1, memory_budget_bytes=budget, default_estimated_bytes=default,
+        )) as guard:
+            pid, result = await guard.run(work_with_estimate, 2, estimated_bytes=100)
+            assert pid != os.getpid()
+            assert result == 102
+            if budget:
+                opts = RunOptions(estimated_bytes=4)
+                with pytest.raises(SerializationError):
+                    await guard.run_with(opts, work_with_estimate, lambda: None, estimated_bytes=10)
+                assert guard._active_estimated_bytes == 0
+                assert await guard.run_with(opts, work_with_estimate, 3, estimated_bytes=200) == (pid, 203)
+            assert guard._active_estimated_bytes == 0
 
 
 def failure(kind):

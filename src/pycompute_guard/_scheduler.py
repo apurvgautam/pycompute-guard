@@ -49,6 +49,7 @@ class Record:
     phase: _ClaimPhase = _ClaimPhase.UNCLAIMED
     retirement: _RetirementProof | None = None
     result_detached: bool = False
+    estimated_bytes: int | None = None
 
     @property
     def armed_queue_deadline(self) -> float | None:

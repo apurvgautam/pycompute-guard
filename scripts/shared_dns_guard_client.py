@@ -6,12 +6,14 @@ Files in a private scratch directory coordinate *only* synthetic workers.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import sys
@@ -47,6 +49,107 @@ def work(directory: str, name: str, value: int) -> dict:
         require(time.monotonic() < end, 'Worker fixture expired')
         time.sleep(.02)
     return {'pid': os.getpid(), 'value': value, 'resources': asdict(resources())}
+
+
+PIPE_TARGET = re.compile(r'pipe:\[\d+\]')
+MAPPED_SEMAPHORE = re.compile(r'/dev/shm/pym-[^/ ]+ \(deleted\)')
+TRACKER_ENTRY = re.compile(rb'from multiprocessing\.resource_tracker import main;main\((\d+)\)')
+
+
+def fd_targets(proc: Path) -> dict[int, str]:
+    targets = {}
+    for fd in (proc / 'fd').iterdir():
+        try:
+            targets[int(fd.name)] = os.readlink(fd)
+        except FileNotFoundError:
+            # The directory iterator's own FD has already been closed.
+            pass
+    return targets
+
+
+def fd_categories(targets: dict[int, str]) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for fd, target in targets.items():
+        if fd < 3:
+            kind = 'stdio'
+        elif PIPE_TARGET.fullmatch(target):
+            kind = 'pipe'
+        elif target.startswith('socket:['):
+            kind = 'socket'
+        elif target == 'anon_inode:[eventpoll]':
+            kind = 'eventpoll'
+        elif MAPPED_SEMAPHORE.fullmatch(target):
+            kind = 'unlinked_shm'
+        else:
+            kind = 'other'
+        counts[kind] += 1
+    return dict(counts)
+
+
+def access_mode(proc: Path, fd: int) -> int:
+    flags = next(line.split()[1] for line in (proc / 'fdinfo' / str(fd)).read_text().splitlines()
+                 if line.startswith('flags:'))
+    return int(flags, 8) & os.O_ACCMODE
+
+
+def tracker_pipe_matches(proc: Path, fd: int, target: str) -> bool:
+    # The close checkpoint already proved that only the owner's thread remains.
+    owner = int(proc.name)
+    children = (proc / 'task' / str(owner) / 'children').read_text().split()
+    if len(children) != 1:
+        return False
+    tracker = proc.parent / children[0]
+    args = (tracker / 'cmdline').read_bytes().split(b'\0')
+    if len(args) < 4 or args[-3] != b'-c':
+        return False
+    entry = TRACKER_ENTRY.fullmatch(args[-2])
+    if entry is None:
+        return False
+    peer = int(entry[1])
+    return (os.readlink(tracker / 'fd' / str(peer)) == target
+            and access_mode(tracker, peer) == os.O_RDONLY
+            and access_mode(proc, fd) == os.O_WRONLY)
+
+
+def closed_fd_evidence(proc: Path, baseline: dict[int, str], ready: dict[int, str],
+                       closed: dict[int, str]) -> dict[str, int]:
+    """Validate discrete close samples without exporting descriptor targets."""
+    require(all(closed.get(fd) == target for fd, target in baseline.items()),
+            'Pre-guard descriptor disappeared or changed at close')
+    residual = {fd: target for fd, target in closed.items() if fd not in baseline}
+    require(all(ready.get(fd) == target for fd, target in residual.items()),
+            'Close added or replaced a descriptor after guard ready')
+
+    counts = {'resource_tracker_pipe': 0, 'mapped_unlinked_shm': 0}
+    memory = {fd: target for fd, target in residual.items() if MAPPED_SEMAPHORE.fullmatch(target)}
+    if memory:
+        require(len(memory) <= 2 and len(set(memory.values())) == 1,
+                'Unexpected closed shared-memory descriptor cardinality')
+        target = next(iter(memory.values()))
+        identity = set()
+        for fd in memory:
+            info = (proc / 'fd' / str(fd)).stat()
+            identity.add((os.major(info.st_dev), os.minor(info.st_dev), info.st_ino))
+        require(len(identity) == 1, 'Closed shared-memory descriptors refer to different inodes')
+        (major, minor, inode), = identity
+        for line in (proc / 'maps').read_text().splitlines():
+            fields = line.split(None, 5)
+            if len(fields) == 6 and fields[1] == 'rw-s' and fields[5] == target:
+                device = tuple(int(part, 16) for part in fields[3].split(':'))
+                if device == (major, minor) and int(fields[4]) == inode:
+                    break
+        else:
+            raise RuntimeError('Closed shared-memory descriptor lacks a live shared mapping')
+        counts['mapped_unlinked_shm'] = len(memory)
+
+    pipes = {fd: target for fd, target in residual.items() if fd not in memory}
+    if pipes:
+        require(len(pipes) == 1, 'Unexpected closed descriptor cardinality')
+        fd, target = next(iter(pipes.items()))
+        require(PIPE_TARGET.fullmatch(target) and tracker_pipe_matches(proc, fd, target),
+                'Closed descriptor lacks a verified resource-tracker pipe peer')
+        counts['resource_tracker_pipe'] = 1
+    return counts
 
 
 class Observe:
@@ -235,14 +338,27 @@ async def client(config_file: Path, root: Path, host: str, ip: str, first_role: 
             tuple(f'https://{host}:{port}' for port in PORTS.values()), 'Unexpected origins')
     guard = ComputeGuard(GuardConfig(max_workers=1, max_queue=1, queue_timeout=None, response_timeout=90), shared=config)
     observer = Observe(host, ip)
+    proc = Path('/proc') / str(os.getpid())
+
+    def checkpoint(counts):
+        targets = fd_targets(proc)
+        require(len(targets) == counts['fds'], 'FD census did not match resource sample')
+        return targets
+
     baseline = observer.sample()
+    baseline_fds = checkpoint(baseline)
     workers = set()
+    idle_checks = 0
 
     def idle():
+        nonlocal idle_checks
         value = observer.sample()
         require(all(value[key] == ready[key] for key in ('threads', 'fds', 'sockets')),
                 'Parent idle resource counts did not return to ready baseline')
-        return value
+        fds = checkpoint(value)
+        require(fds == ready_fds, 'Parent idle descriptor table did not return to ready baseline')
+        idle_checks += 1
+        return dict(value, fd_categories=fd_categories(fds))
 
     def emit(event, **data):
         print(json.dumps({'event': event, 'project': config.project_id, 'parent_pid': os.getpid(), **data}), flush=True)
@@ -291,7 +407,8 @@ async def client(config_file: Path, root: Path, host: str, ip: str, first_role: 
         async with guard:
             require(guard._slots == guard._queue_capacity == 1, 'Unexpected local capacity')
             ready = observer.sample()
-            emit('ready', resources=ready)
+            ready_fds = checkpoint(ready)
+            emit('ready', resources=ready, fd_categories=fd_categories(ready_fds))
             for index in (1, 2):
                 holder = (first_role == 'holder') == (index == 1)
                 if holder:
@@ -317,8 +434,12 @@ async def client(config_file: Path, root: Path, host: str, ip: str, first_role: 
     observation = observer.summary(ready)
     require(observation['last']['threads'] == baseline['threads'] and observation['last']['sockets'] == baseline['sockets'],
             'Parent threads/sockets not restored at close')
-    # multiprocessing resource tracker may retain its own pipe for interpreter lifetime.
-    emit('closed', baseline=baseline, ready=ready, reaped_workers=sorted(workers), observation=observation)
+    closed_fds = checkpoint(observation['last'])
+    residual = closed_fd_evidence(proc, baseline_fds, ready_fds, closed_fds)
+    emit('closed', baseline=baseline, ready=ready, reaped_workers=sorted(workers), observation=observation,
+         descriptors={'pre_guard': fd_categories(baseline_fds), 'ready': fd_categories(ready_fds),
+                      'closed': fd_categories(closed_fds), 'closed_residual': residual,
+                      'idle_ready_matches': idle_checks})
 
 
 if __name__ == '__main__':

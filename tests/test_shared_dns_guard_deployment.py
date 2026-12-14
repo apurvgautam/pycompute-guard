@@ -88,3 +88,97 @@ def test_terminal_slot_reason_rejected_even_when_state_matches():
     value['items'][0]['reason'] = 'FENCED'
     with pytest.raises(RuntimeError, match='Unexpected terminal reason'):
         lane(smoke, history, client, 1, 'CANCELLED', 'CLIENT_CANCELLED')
+
+
+@pytest.fixture
+def descriptor_census(tmp_path, monkeypatch):
+    from scripts import shared_dns_guard_client as witness
+    proc = tmp_path / '101'
+    proc.mkdir()
+    baseline = {0: 'pipe:[3]', 3: 'anon_inode:[eventpoll]', 4: 'socket:[4]'}
+    shared = '/dev/shm/pym-fixture (deleted)'
+    tracker = 'pipe:[11]'
+    closed = dict(baseline) | {6: shared, 7: tracker, 8: shared}
+    ready = dict(closed) | {9: 'pipe:[12]'}
+    (proc / 'maps').write_text(f'7f00-7f10 rw-s 00000000 00:2f 100 {shared}\n')
+    children = proc / 'task' / '101' / 'children'
+    children.parent.mkdir(parents=True)
+    children.write_text('102 ')
+    peer = tmp_path / '102'
+    peer.mkdir()
+    (peer / 'cmdline').write_bytes(b'python\0-c\0from multiprocessing.resource_tracker import main;main(5)\0')
+    for process, fd, flags in ((proc, 7, '02000001'), (peer, 5, '01')):
+        info = process / 'fdinfo'
+        info.mkdir()
+        (info / str(fd)).write_text(f'flags:\t{flags}\n')
+    (peer / 'fdinfo' / '5').write_text('flags:\t00\n')
+    stat = Path.stat
+    def descriptor_stat(path, *args, **kwargs):
+        if path in {proc / 'fd' / '6', proc / 'fd' / '8'}:
+            return SimpleNamespace(st_dev=47, st_ino=100)
+        return stat(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'stat', descriptor_stat)
+    monkeypatch.setattr(witness.os, 'major', lambda _dev: 0, raising=False)
+    monkeypatch.setattr(witness.os, 'minor', lambda dev: dev, raising=False)
+    monkeypatch.setattr(witness.os, 'readlink', lambda path: tracker if path == peer / 'fd' / '5' else '')
+    return proc, baseline, ready, closed
+
+
+def test_closed_descriptors_require_kernel_mapping_and_tracker_peer(descriptor_census):
+    from scripts.shared_dns_guard_client import closed_fd_evidence, fd_categories
+    proc, baseline, ready, closed = descriptor_census
+    assert closed_fd_evidence(proc, baseline, ready, closed) == {
+        'mapped_unlinked_shm': 2, 'resource_tracker_pipe': 1,
+    }
+    assert fd_categories(closed) == {
+        'stdio': 1, 'eventpoll': 1, 'socket': 1, 'unlinked_shm': 2, 'pipe': 1,
+    }
+
+
+@pytest.mark.parametrize(('failure', 'message'), [
+    ('baseline', 'Pre-guard descriptor'),
+    ('ready', 'Close added or replaced'),
+    ('mapping', 'lacks a live shared mapping'),
+    ('peer_mode', 'lacks a verified resource-tracker pipe peer'),
+    ('peer_command', 'lacks a verified resource-tracker pipe peer'),
+    ('extra_pipe', 'Unexpected closed descriptor cardinality'),
+])
+def test_unknown_or_unproven_closed_descriptor_fails(descriptor_census, failure, message):
+    from scripts.shared_dns_guard_client import closed_fd_evidence
+    proc, baseline, ready, closed = descriptor_census
+    if failure == 'baseline':
+        closed[4] = 'socket:[999]'
+    elif failure == 'ready':
+        ready.pop(7)
+    elif failure == 'mapping':
+        maps = proc / 'maps'
+        maps.write_text(maps.read_text().replace('00:2f 100', '00:2f 999'))
+    elif failure == 'peer_mode':
+        (proc.parent / '102/fdinfo/5').write_text('flags:\t01\n')
+    elif failure == 'peer_command':
+        (proc.parent / '102/cmdline').write_bytes(b'python\0-c\0main(5)\0')
+    else:
+        closed[9] = ready[9]
+    with pytest.raises(RuntimeError, match=message):
+        closed_fd_evidence(proc, baseline, ready, closed)
+
+
+def test_diagnostics_are_exclusive_and_exclude_exception_text(tmp_path, monkeypatch):
+    import sys
+    from scripts import shared_dns_guard_deployment as witness
+    diagnostics = tmp_path / 'stage'
+    monkeypatch.setattr(sys, 'argv', [
+        'witness', 'hybrid', '--machine', 'x86_64', '--diagnostics', str(diagnostics),
+        '--report', str(tmp_path / 'report.json'), '--wheelhouse', str(tmp_path),
+    ])
+    def fail():
+        raise RuntimeError('synthetic private diagnostic')
+    monkeypatch.setattr(witness, 'preflight', fail)
+    # Restore pytest's process umask after calling a CLI entry point.
+    monkeypatch.setattr(witness.os, 'umask', lambda _mode: 0)
+    with pytest.raises(RuntimeError, match='synthetic private diagnostic'):
+        witness.main()
+    assert diagnostics.read_text() == 'preflight\n'
+    with pytest.raises(FileExistsError):
+        witness.main()
+    assert diagnostics.read_text() == 'preflight\n'

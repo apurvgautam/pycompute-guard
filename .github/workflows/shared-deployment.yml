@@ -199,7 +199,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           evidence="$(mktemp -d "$HOME/.pcg-deployed-dns-hybrid-XXXXXXXX")"
           chmod 700 "$evidence"
-          python scripts/shared_dns_guard_deployment.py hybrid --machine x86_64 \
+          if python scripts/shared_dns_guard_deployment.py hybrid --machine x86_64 \
             --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
-            > "$evidence/process.log" 2>&1
-          echo 'Public guard deployment native-loopback/DNS contention/cancel/settlement witness PASS (noncertifying).'
+            --diagnostics "$evidence/stages.txt" > "$evidence/process.log" 2>&1; then
+            echo 'Public guard deployment native-loopback/DNS contention/cancel/settlement witness PASS (noncertifying).'
+          else
+            result=$?
+            stage=$(tail -n 1 "$evidence/stages.txt" 2>/dev/null) || stage=unknown
+            case "$stage" in
+              preflight|build|provision|bootstrap|coordinator-ready|client-a-ready|client-b-ready|first-roles|second-roles|client-a-close|client-b-close|drain|cleanup) ;;
+              *) stage=unknown ;;
+            esac
+            printf 'Public guard deployment hybrid witness failed at stage %s.\n' "$stage"
+            exit "$result"
+          fi

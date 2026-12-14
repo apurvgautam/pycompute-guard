@@ -3,12 +3,15 @@
 Compose: owned internal bridge; DNS/DNS. Hybrid: actual native x86_64 Linux
 loopback + DNS on an owned ordinary bridge, not egress-isolated. Both directions
 use G=1 and two S=Q=L=1 projects. Only fresh fixture resources, no host edits,
-external targets, pulls, recovery or production changes. Finite discrete /proc
-samples and normal DNS, not a backend stall, maximum-lane or reference gate.
+external targets, pulls, recovery or production changes. Discrete /proc
+samples include descriptor categories and known parent close residuals.
+Normal DNS only, with no backend stall, maximum-lane or reference coverage.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
+from enum import StrEnum
 import json
 import os
 import platform
@@ -27,6 +30,23 @@ else:
     from shared_deployment_smoke import ComposeSmoke, EXAMPLE, SLOT_STATUS, environment, require, run
     from shared_dns_compose import address_of
     from shared_dns_hybrid import (HybridSmoke, check_compose_topology, cleanup_on_signal, preflight, provision)
+
+
+class Stage(StrEnum):
+    PREFLIGHT = 'preflight'
+    BUILD = 'build'
+    PROVISION = 'provision'
+    BOOTSTRAP = 'bootstrap'
+    COORDINATOR_READY = 'coordinator-ready'
+    CLIENT_A_READY = 'client-a-ready'
+    CLIENT_B_READY = 'client-b-ready'
+    FIRST_ROLES = 'first-roles'
+    SECOND_ROLES = 'second-roles'
+    CLIENT_A_CLOSE = 'client-a-close'
+    CLIENT_B_CLOSE = 'client-b-close'
+    DRAIN = 'drain'
+    CLEANUP = 'cleanup'
+    PASS = 'pass'
 
 
 class DnsComposeSmoke(ComposeSmoke):
@@ -200,7 +220,8 @@ def lane(smoke, history, client, seq, state, reason=None, origin=None):
     raise RuntimeError(f'Lane did not reach {state} sequence {seq}')
 
 
-def exercise(smoke, parent, *, hybrid):
+def exercise(smoke, parent, *, hybrid, mark):
+    mark(Stage.PROVISION)
     if hybrid:
         provision(smoke.root)
         check_compose_topology(json.loads(smoke.compose('--profile', '*', 'config', '--format', 'json', capture=True).stdout), smoke.project)
@@ -215,19 +236,23 @@ def exercise(smoke, parent, *, hybrid):
     require(not list((smoke.root / 'state').iterdir()), 'Expected fresh ledger')
     existing = run('docker', 'network', 'ls', '--format', '{{.Name}}', capture=True).stdout.splitlines()
     require(f'{smoke.project}_budget' not in existing, 'Expected fresh bridge name')
+    mark(Stage.BOOTSTRAP)
     smoke.compose_started = True
     bootstrap = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-bootstrap', 'bootstrap')
     require(smoke.inspect(bootstrap)['HostConfig']['NetworkMode'] == 'none', 'Bootstrap not offline')
     smoke.wait_exit(bootstrap, 'bootstrap')
     run('docker', 'rm', bootstrap)
+    mark(Stage.COORDINATOR_READY)
     smoke.compose('up', '-d', '--no-deps', 'coordinator')
     coordinator = smoke.container('coordinator')
     smoke.settings(coordinator, 'coordinator')
     ip = address_of(smoke.inspect(coordinator), f'{smoke.project}_budget', coordinator=True)
     smoke.drained(startup=True)
     require(set(smoke.net()['Containers']) == {coordinator}, 'Unexpected initial network membership')
+    mark(Stage.CLIENT_A_READY)
     a = Client(smoke, 'a', parent, ip, native=hybrid, first_role='holder')
     a.expect('ready')
+    mark(Stage.CLIENT_B_READY)
     b = Client(smoke, 'b', parent, ip, first_role='waiter')
     b.expect('ready')
     endpoints = {coordinator, b.container} | (set() if hybrid else {a.container})
@@ -237,6 +262,7 @@ def exercise(smoke, parent, *, hybrid):
     history = History(parent / 'committed.jsonl')
     accounting(smoke, history, 0, 0)
     for index, (holder, waiter, hseq, wseq) in enumerate(((a, b, 1, 1), (b, a, 3, 2)), 1):
+        mark(Stage.FIRST_ROLES if index == 1 else Stage.SECOND_ROLES)
         hold, cancel, replacement = f'hold-{index}', f'cancel-{index}', f'replacement-{index}'
         holder.signal(hold + '.go')
         holder.expect('started', hold)
@@ -261,10 +287,12 @@ def exercise(smoke, parent, *, hybrid):
         waiter.expect('result', replacement)
         lane(smoke, history, waiter, wseq + 1, 'SETTLED', 'RETIRED', 'CLIENT')
         accounting(smoke, history, 0, 0)
-    for client in (a, b):
+    for client, stage in ((a, Stage.CLIENT_A_CLOSE), (b, Stage.CLIENT_B_CLOSE)):
+        mark(stage)
         client.signal('close')
         client.expect('closed')
         client.finish()
+    mark(Stage.DRAIN)
     smoke.drained()
     smoke.closed_slots()
     smoke.compose('stop', 'coordinator', timeout=50)
@@ -284,25 +312,37 @@ def main():
     parser.add_argument('--machine', required=True, choices=('x86_64', 'arm64'))
     parser.add_argument('--report', required=True, type=Path, help='New caller-owned private evidence file')
     parser.add_argument('--wheelhouse', required=True, type=Path)
+    parser.add_argument('--diagnostics', type=Path, help='New file for fixed stage names only')
     args = parser.parse_args()
     os.umask(0o077)
-    hybrid = args.mode == 'hybrid'
-    if hybrid:
-        require(args.machine == 'x86_64', 'Hybrid requires native x86_64 Linux')
-        preflight()
-    else:
-        environment(args.machine)
-        compose_preflight()
-    parent = Path(tempfile.mkdtemp(prefix='.pcg-dns-guard-', dir=Path.home())).resolve()
-    smoke = GuardHybridSmoke(parent) if hybrid else DnsComposeSmoke(parent)
-    # Exclusive creation avoids overwriting user files or following a symlink.
-    with cleanup_on_signal(smoke, parent):
-        with args.report.open('x') as evidence:
-            smoke.build(args.machine, args.wheelhouse)
-            report = exercise(smoke, parent, hybrid=hybrid)
-            json.dump(report, evidence, indent=2)
-            evidence.write('\n')
-        print(f'Private evidence written to {args.report}', flush=True)
+    destination = args.diagnostics.open('x') if args.diagnostics else nullcontext()
+    with destination as diagnostics:
+        def mark(stage: Stage) -> None:
+            if diagnostics is not None:
+                diagnostics.write(stage.value + '\n')
+                diagnostics.flush()
+
+        mark(Stage.PREFLIGHT)
+        hybrid = args.mode == 'hybrid'
+        if hybrid:
+            require(args.machine == 'x86_64', 'Hybrid requires native x86_64 Linux')
+            preflight()
+        else:
+            environment(args.machine)
+            compose_preflight()
+        parent = Path(tempfile.mkdtemp(prefix='.pcg-dns-guard-', dir=Path.home())).resolve()
+        smoke = GuardHybridSmoke(parent) if hybrid else DnsComposeSmoke(parent)
+        # Exclusive creation avoids overwriting user files or following a symlink.
+        with cleanup_on_signal(smoke, parent):
+            with args.report.open('x') as evidence:
+                mark(Stage.BUILD)
+                smoke.build(args.machine, args.wheelhouse)
+                report = exercise(smoke, parent, hybrid=hybrid, mark=mark)
+                json.dump(report, evidence, indent=2)
+                evidence.write('\n')
+            print(f'Private evidence written to {args.report}', flush=True)
+            mark(Stage.CLEANUP)
+        mark(Stage.PASS)
     print('Public guard deployment contention/cancel/settlement witness PASS (noncertifying).', flush=True)
 
 

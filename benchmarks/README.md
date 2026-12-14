@@ -395,7 +395,11 @@ enrollment configuration as follows.
 | Deadlines | Queue 1 s, response 3 s, HTTP client 5 s |
 
 Use unique test-domain credentials and a coordinator certificate valid for
-the numeric IPv4 authority. Bootstrap the protected new ledger explicitly
+the numeric IPv4 authority. For Compose, set the coordinator's
+`transport.bind_host` to its assigned private IPv4 address before bootstrap.
+Set each listener authority and matching client URL to that exact address
+and its respective port, and include the address as an IP SAN in the TLS
+certificate. Bootstrap the protected new ledger explicitly
 with `pycompute-guard coordinator bootstrap --config "$COORDINATOR_CONFIG"`.
 Fixture output must be separate from the preregistration, original
 calibration, credentials and ledger. The coordinator trace directory must
@@ -426,7 +430,9 @@ distinct numeric `host:port` values in project A/B/C order. Each project
 verifies its live runtime against the original application calibration before
 accepting measurement traffic. The generator verifies its own disjoint
 affinity and obtains matching trial readiness records from each of the
-three explicit origins before it starts the frozen schedule.
+three explicit origins before it starts the frozen schedule. Use a new
+generator evidence directory beneath an existing parent with protected
+ancestry. The runner creates the directory and evidence with private modes.
 
 ```sh
 python -m benchmarks.shared_weighted_trial generate \
@@ -452,8 +458,11 @@ join worker/route evidence and per-claim ownership, verify the actual
 measurement boundaries and exact pre-grant backed FIFO heads, then
 evaluate the measured contiguous windows and skew/idle phases fixed in
 the study. A whole-epoch Jain value cannot establish a measured-region
-window. Classify an equal or mixed trial without 126 contiguous qualifying
-measured opportunities as incomplete. The local descriptive smoke uses a
+window. Before correlating intervals across processes, independently
+witness that the coordinator, apps, workers and generator use a common
+monotonic clock and time namespace, or establish a measured offset mapping
+with its uncertainty. Classify an equal or mixed trial without 126
+contiguous qualifying measured opportunities as incomplete. The local descriptive smoke uses a
 different one-slot recipe. This command set does not provision the
 dedicated host, validate the operator's full resource audit, or record any
 release acceptance result.

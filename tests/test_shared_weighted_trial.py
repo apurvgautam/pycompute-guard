@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import replace
+from contextlib import nullcontext
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+import stat
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
-from benchmarks import calibrate, inputs, shared_matrix, shared_weighted_trial as weighted
+from benchmarks import calibrate, inputs, shared_load, shared_matrix, shared_server, shared_weighted_trial as weighted
+from pycompute_guard import SharedConfig
+from pycompute_guard import _coordinator_service as service
 from pycompute_guard._coordinator_config import AdminConfig, CoordinatorConfig, ProjectConfig, SlotConfig, TransportConfig
+from pycompute_guard._coordinator_files import ProtectedFilePolicy
 
 
 def _fixture_config():
@@ -46,6 +53,120 @@ def test_weighted_coordinator_profile_requires_actual_config():
     with pytest.raises(ValueError, match="weighted-only"):
         object.__setattr__(fixture, "pressure", object())
         weighted._validate_coordinator(fixture, plan)
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"weighted_policy": False}, "weighted-only"),
+    ({"state_dir": "/protected/different-ledger"}, "config changed"),
+])
+def test_coordinate_rejects_replacement_before_startup(tmp_path, monkeypatch, changes, error):
+    config = tmp_path / "coordinator.json"
+    original = asdict(_fixture_config())
+    config.write_text(json.dumps(original))
+    plan = {"mode": shared_matrix.mode_settings("primary", 5), "deployment": "native",
+            "coordinator_trace_capacity": weighted.TRACE_CAPACITY, "candidate": {"git_head": "candidate"}}
+    manifest = {"trace_sha256": "trace"}
+    monkeypatch.setattr(weighted, "_trial", lambda *args: (plan, [], manifest, None))
+    monkeypatch.setattr(weighted, "_application_role", lambda _: {"process_identity": {}})
+    monkeypatch.setattr(weighted, "_run_output", lambda *args: None)
+    monkeypatch.setattr(weighted, "_file_policy", lambda: object())
+    monkeypatch.setattr(weighted.shared_coordinator, "_output_directory", lambda *args: nullcontext(-1))
+    monkeypatch.setattr(weighted.shared_coordinator, "_write_jsonl", lambda *args: None)
+
+    def load(path, *_):
+        return SimpleNamespace(data=Path(path).read_bytes())
+
+    def launch(path, policy, trace, fd, capacity, run_service):
+        config.write_text(json.dumps(original | changes))
+        run_service(path, policy, stop=Event(), ready=Event(), trace=trace)
+
+    monkeypatch.setattr(weighted, "load_protected_file", load)
+    monkeypatch.setattr(service, "load_protected_file", load)
+    monkeypatch.setattr(service, "load_principal_registry", lambda *args: pytest.fail("startup used replacement"))
+    monkeypatch.setattr(weighted.shared_coordinator, "_run_service", launch)
+    with pytest.raises(ValueError, match=error):
+        weighted.coordinate(tmp_path / "study", "equal-01", config=config, output=tmp_path / "run")
+
+
+def test_serve_uses_verified_enrollment_and_records_ipv4_bind(tmp_path, monkeypatch):
+    name, project, host = "equal-01", "project-a", "172.20.0.5"
+    study, output = tmp_path / "study", tmp_path / "app"
+    (study / name).mkdir(parents=True)
+    trace = study / name / "trace.json"
+    trace.write_text(json.dumps([{"project": project, "id": "measurelight-0", "phase": "measure",
+                                  "kind": "light", "offset": 60., "expected": None, "abandon_after": None}]))
+    enrollment = SharedConfig(acquire_url="https://172.20.0.4:8743", observe_url="https://172.20.0.4:8744",
+                              settlement_url="https://172.20.0.4:8745", domain_id="a" * 32,
+                              project_id=project, slot_id="slot-a", ca_file="/private/ca",
+                              credential_file="/private/token")
+    plan = {"mode": shared_matrix.mode_settings("primary", 5), "deployment": "compose",
+            "candidate": {"git_head": "candidate"}, "roles": {"app_cpus": [0, 1, 2, 3], "boot_id": "boot"}}
+    manifest = {"trace_sha256": shared_matrix.digest(trace)}
+    monkeypatch.setattr(weighted, "_trial", lambda *args: (plan, [], manifest, None))
+    monkeypatch.setattr(inputs, "require_runtime_match", lambda _: None)
+    monkeypatch.setattr(weighted, "_application_role", lambda _: {"process_identity": {}})
+    monkeypatch.setattr(weighted, "_run_output", lambda *args: None)
+    monkeypatch.setattr(weighted, "load_shared_config", lambda *_: enrollment)
+    monkeypatch.setattr(shared_server, "load_shared_config", lambda *_: pytest.fail("enrollment reloaded"))
+
+    class VerifiedEnrollmentUsed(Exception):
+        pass
+
+    def start_guard(local, *, shared):
+        assert shared is enrollment
+        raise VerifiedEnrollmentUsed
+
+    class Server:
+        def __init__(self, config):
+            self.config = config
+            self.started = False
+
+        async def serve(self, *, sockets):
+            with pytest.raises(VerifiedEnrollmentUsed):
+                async with self.config.app.router.lifespan_context(self.config.app):
+                    pytest.fail("guard startup did not reach the verified enrollment")
+            self.started = True
+
+    def bind(address):
+        assert address == (host, 8800)
+
+    monkeypatch.setattr(shared_server, "ComputeGuard", start_guard)
+    monkeypatch.setattr(weighted.uvicorn, "Server", Server)
+    monkeypatch.setattr(weighted, "socket", SimpleNamespace(AF_INET=0, SOCK_STREAM=0,
+                        socket=lambda *_: nullcontext(SimpleNamespace(bind=bind))))
+    assert weighted.serve(study, name, project, bind=f"{host}:8800", output=output,
+                          shared_config=tmp_path / "enrollment.json") == 0
+    assert inputs.read_json(output / "server-settings.json")["bind_host"] == host
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="protected evidence directory uses POSIX descriptors")
+async def test_weighted_generator_evidence_is_private_and_indexed(tmp_path, monkeypatch):
+    coordinator = weighted.shared_coordinator
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    monkeypatch.setattr(coordinator, "_linux_flags", lambda: (0, flags))
+    monkeypatch.setattr(coordinator, "_open_parent", lambda *args: os.open(tmp_path, flags))
+    policy = ProtectedFilePolicy(os.geteuid(), (os.geteuid(),))
+    output = tmp_path / "traffic"
+    endpoints = {project: f"http://127.0.0.1:{8800+i}" for i, project in enumerate(weighted.PROJECTS)}
+    arrival = shared_load.ProjectArrival("measurelight-0", "measure", "light", 0., 0, None, None,
+                                         project=weighted.PROJECTS[0])
+    manifest = {"settings": {"cap": 1, "duration": .1, "warmup": 0., "workloads": []}, "trace_sha256": "trace"}
+
+    async def request(client, endpoint, item, origin, end):
+        assert stat.S_IMODE((output / "manifest.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((output / "requests.jsonl").stat().st_mode) == 0o600
+        return asdict(item) | {"planned_monotonic": origin, "actual_send_monotonic": origin,
+                               "terminal_monotonic": origin, "outcome": "success"}
+
+    monkeypatch.setattr(shared_load, "_request", request)
+    with coordinator._output_directory(str(output), policy, create=True) as fd:
+        result = await shared_load._run_frozen_traffic(endpoints, [arrival], manifest, output,
+                                                       weighted_runtime={}, output_fd=fd)
+    assert result["valid_client_observation"]
+    assert stat.S_IMODE(output.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir())
+    assert set(inputs.verify_index(output)) == {"manifest.json", "requests.jsonl", "summary.json"}
 
 
 @pytest.mark.parametrize("origin", ("localhost:8000", "0.0.0.0:8000", "127.0.0.1:08000",

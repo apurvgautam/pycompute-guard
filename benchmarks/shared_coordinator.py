@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator
 from threading import Event, Thread
 from time import monotonic
 from types import FrameType
-from typing import Any
+from typing import Any, TextIO
 
 from pycompute_guard._coordinator_cli_local import _file_policy
 from pycompute_guard._coordinator_config import validate_path
@@ -41,11 +41,20 @@ MAX_CAPACITY = 2**31 - 1
 
 
 @contextmanager
-def _output_directory(path: str, policy: ProtectedFilePolicy) -> Iterator[int]:
+def _output_directory(path: str, policy: ProtectedFilePolicy, *, create: bool = False) -> Iterator[int]:
     # Identical trusted-ancestry/no-symlink policy as provisioned inputs.
     # Keep the checked descriptor for all subsequent evidence operations.
     _, flags = _linux_flags()
-    fd = _open_parent(_components(path), flags, policy)
+    components = _components(path)
+    if create:
+        parent = _open_parent(components[:-1], flags, policy)
+        try:
+            os.mkdir(components[-1], mode=0o700, dir_fd=parent)
+            fd = os.open(components[-1], flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+    else:
+        fd = _open_parent(components, flags, policy)
     try:
         info = os.fstat(fd)
         if (info.st_uid != policy.owner_uid or stat.S_IMODE(info.st_mode) != 0o700
@@ -56,11 +65,17 @@ def _output_directory(path: str, policy: ProtectedFilePolicy) -> Iterator[int]:
         os.close(fd)
 
 
-def _write_jsonl(fd: int, filename: str, rows: Iterator[dict[str, Any]]) -> None:
+@contextmanager
+def _open_evidence_file(fd: int, filename: str) -> Iterator[TextIO]:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     out = os.open(filename, flags, 0o600, dir_fd=fd)
     with os.fdopen(out, "w", encoding="utf-8") as stream:
         os.fchmod(stream.fileno(), 0o600)
+        yield stream
+
+
+def _write_jsonl(fd: int, filename: str, rows: Iterator[dict[str, Any]]) -> None:
+    with _open_evidence_file(fd, filename) as stream:
         for row in rows:
             stream.write(json.dumps(row, allow_nan=False) + "\n")
 

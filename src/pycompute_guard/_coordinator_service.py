@@ -7,6 +7,7 @@ of the work represented by any residual durable grants.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import PurePosixPath
 from threading import Event
@@ -161,6 +162,7 @@ def _cleanup(mailbox: _Mailbox, transport: CoordinatorTransport) -> None:
 def run_coordinator_service(
     config_file: str, policy: ProtectedFilePolicy, *, stop: Event, ready: Event,
     trace: CoordinatorTrace | None = None, enforce_dns_profile: bool = False,
+    verify_config: Callable[[CoordinatorConfig], None] | None = None,
 ) -> None:
     """Run one private foreground service using protected existing state.
 
@@ -171,12 +173,15 @@ def run_coordinator_service(
     A stop request is observed at owner scheduling boundaries; a fault
     instead closes admissions without performing a shutdown transaction.
     An explicit private trace is diagnostic only; inspect after service join.
+    An optional verifier checks the parsed config before any startup effects.
     """
     global _QUARANTINED
     ready.clear()
     config = parse_coordinator_config(load_protected_file(
         config_file, FileKind.CONFIG, policy,
     ).data)
+    if verify_config is not None:
+        verify_config(config)
     if enforce_dns_profile:
         require_public_dns_enrollment(config)
         if config.dns_slot_id is not None:

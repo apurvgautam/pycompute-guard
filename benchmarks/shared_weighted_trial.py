@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from functools import partial
 import hashlib
 import ipaddress
 import json
@@ -327,6 +328,12 @@ def coordinate(study: Path, name: str, *, config: Path, output: Path) -> int:
                    "run output must be outside the ledger directory")
     from pycompute_guard._coordinator_service import run_coordinator_service
 
+    def verify_config(actual: CoordinatorConfig) -> None:
+        _validate_coordinator(actual, plan)
+        inputs.require(actual == conf, "coordinator config changed before service startup")
+        inputs.require(not output.resolve().is_relative_to(Path(actual.state_dir).resolve()),
+                       "run output must be outside the ledger directory")
+
     with shared_coordinator._output_directory(str(output.absolute()), policy) as fd:
         shared_coordinator._write_jsonl(fd, "weighted-launch.json", iter(({
             "trial": name, "trace_sha256": manifest["trace_sha256"], "pid": os.getpid(),
@@ -334,7 +341,7 @@ def coordinate(study: Path, name: str, *, config: Path, output: Path) -> int:
             "process_identity": role["process_identity"],
         },)))
         return shared_coordinator._run_service(absolute, policy, CoordinatorTrace(capacity), fd, capacity,
-                                              run_coordinator_service)
+                                              partial(run_coordinator_service, verify_config=verify_config))
 
 
 def serve(study: Path, name: str, project: str, *, bind: str, output: Path, shared_config: Path) -> int:
@@ -352,8 +359,8 @@ def serve(study: Path, name: str, project: str, *, bind: str, output: Path, shar
     output.mkdir(mode=0o700)
     app = build_app(argparse.Namespace(mode=5, envelope=ENVELOPE, project=project, slots=budget["S_i"],
                                      queue=budget["Q_i"], trace=study / name / "trace.json", output=output,
-                                     shared_config=shared_config, trace_sha256=manifest["trace_sha256"],
-                                     policy_off=False))
+                                     shared_config=None, trace_sha256=manifest["trace_sha256"],
+                                     policy_off=False), enrollment=enrolled, bind_host=host)
     ready = _ready(name, project, plan, manifest)
 
     @app.get(READY_ROUTE)
@@ -400,7 +407,9 @@ async def generate(study: Path, name: str, *, addresses: list[str], output: Path
                                shared_matrix.json_bytes(json.loads(body, object_pairs_hook=inputs._object)) == expected,
                                "project readiness does not match the frozen trial")
                 runtime["projects"][project] = json.loads(expected)
-    return await shared_load._run_frozen_traffic(endpoints, arrivals, manifest, output, weighted_runtime=runtime)
+    with shared_coordinator._output_directory(str(output.absolute()), _file_policy(), create=True) as fd:
+        return await shared_load._run_frozen_traffic(endpoints, arrivals, manifest, output,
+                                                     weighted_runtime=runtime, output_fd=fd)
 
 
 def main(argv: list[str] | None = None) -> int:

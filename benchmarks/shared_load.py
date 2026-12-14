@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from benchmarks import calibrate, inputs, shared_matrix
+from benchmarks import calibrate, inputs, shared_coordinator, shared_matrix
 from benchmarks.run import Arrival, OUTCOMES, append_json, distribution, status_outcome
 from benchmarks.workload import expected_checksum
 
@@ -434,14 +435,24 @@ async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: 
 
 async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArrival],
                               manifest: dict[str, Any], output: Path, *,
-                              weighted_runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+                              weighted_runtime: dict[str, Any] | None = None,
+                              output_fd: int | None = None) -> dict[str, Any]:
     """Send traffic after the caller independently validates the runtime and endpoints."""
     settings = manifest["settings"]
     cap = settings["cap"]
-    output.mkdir(parents=True)
+    if output_fd is None:
+        output.mkdir(parents=True)
+
+    def write_evidence(filename: str, value: Any) -> None:
+        if output_fd is None:
+            _write(output / filename, value)
+        else:
+            with shared_coordinator._open_evidence_file(output_fd, filename) as stream:
+                stream.write(shared_matrix.json_bytes(value).decode("utf-8"))
+
     purpose = ("weighted mode 5 client observation" if weighted_runtime is not None
                else "local fixture client observation, not reference")
-    _write(output / "manifest.json", {"schema_version": 1, "purpose": purpose,
+    write_evidence("manifest.json", {"schema_version": 1, "purpose": purpose,
                                      "reference_certified": False, "trace_sha256": manifest["trace_sha256"],
                                      "settings": settings, "endpoints": endpoints,
                                      "connection_capacity_per_origin": cap, "common_outstanding_cap": cap,
@@ -455,7 +466,10 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
 
     def record(row: dict[str, Any]) -> None:
         rows.append(row)
-        append_json(output / "requests.jsonl", row)
+        if requests is None:
+            append_json(output / "requests.jsonl", row)
+        else:
+            calibrate.write_row(requests, row)
 
     def completed(tasks: set[asyncio.Task]) -> None:
         nonlocal uncertain
@@ -469,6 +483,8 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
                 uncertain += 1
 
     async with AsyncExitStack() as stack:
+        requests = (stack.enter_context(shared_coordinator._open_evidence_file(output_fd, "requests.jsonl"))
+                    if output_fd is not None else None)
         clients = {}
         for project in PROJECTS:
             transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False,
@@ -536,6 +552,14 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
                "per_project_class": {p: {k: _summarize([r for r in measured if r["project"] == p
                                                            and (r["workload_class"] or r["kind"]) == k])
                                          for k in (*settings["workloads"], "light")} for p in PROJECTS}}
-    _write(output / "summary.json", summary)
-    calibrate.hash_evidence(output)
+    write_evidence("summary.json", summary)
+    if output_fd is None:
+        calibrate.hash_evidence(output)
+    else:
+        index = {}
+        for filename in ("manifest.json", "requests.jsonl", "summary.json"):
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=output_fd)
+            with os.fdopen(fd, "rb") as stream:
+                index[filename] = hashlib.file_digest(stream, "sha256").hexdigest()
+        write_evidence("sha256.json", index)
     return summary

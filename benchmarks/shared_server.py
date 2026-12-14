@@ -124,7 +124,7 @@ def load_shared_config(path: Path, project: str) -> SharedConfig:
     return config
 
 
-def validate_settings(args: argparse.Namespace) -> None:
+def validate_settings(args: argparse.Namespace, *, enrollment: SharedConfig | None = None) -> None:
     if args.project not in shared_matrix.PROJECTS:
         raise ValueError("unknown benchmark project")
     if type(args.mode) is not int or args.mode not in shared_matrix.MODES:
@@ -134,8 +134,10 @@ def validate_settings(args: argparse.Namespace) -> None:
         raise ValueError("pool worker count does not match six-mode recipe")
     if type(args.queue) is not int or args.queue != (2 * args.slots if recipe["guard"] else 0):
         raise ValueError("queue count does not match six-mode recipe")
-    if (args.mode in shared_matrix.SHARED) != (args.shared_config is not None):
+    if (args.mode in shared_matrix.SHARED) != (enrollment is not None or args.shared_config is not None):
         raise ValueError("SharedConfig is required exactly in modes 5 and 6")
+    if enrollment is not None and enrollment.project_id != args.project:
+        raise ValueError("SharedConfig project does not match project server")
     if not args.output.is_dir() or any(args.output.iterdir()):
         raise ValueError("expected a fresh empty project output directory")
 
@@ -144,12 +146,15 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
     path.write_text(json.dumps(value, default=str, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def build_app(args: argparse.Namespace) -> FastAPI:
-    validate_settings(args)
+def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = None,
+              bind_host: str = "127.0.0.1") -> FastAPI:
+    validate_settings(args, enrollment=enrollment)
     output = args.output.resolve()
     log = output / "server.jsonl"
     frozen = load_trace(args.trace, args.trace_sha256, args.project)
-    shared = load_shared_config(args.shared_config, args.project) if args.shared_config is not None else None
+    shared = enrollment
+    if shared is None and args.shared_config is not None:
+        shared = load_shared_config(args.shared_config, args.project)
     recipe = shared_matrix.mode_settings(args.envelope, args.mode)
     guarded = recipe["guard"]
     # The same fixed callable and bytes execute in all six modes.
@@ -175,7 +180,7 @@ def build_app(args: argparse.Namespace) -> FastAPI:
                 "response_timeout": local.response_timeout,
                 "trace_sha256": args.trace_sha256, "project_compute_count": len(frozen.compute),
                 "project_light_count": len(frozen.light),
-                "server_workers": 1, "bind_host": "127.0.0.1",
+                "server_workers": 1, "bind_host": bind_host,
                 "child_os_controls_requested": recipe["child_os"],
                 "os_controls_verified": False, "reference_certified": False,
                 "calibration_certified": False,

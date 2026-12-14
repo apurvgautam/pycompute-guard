@@ -52,7 +52,7 @@ def isolated():
     require(not Path('/var/run/docker.sock').exists(), 'Unexpected Docker socket')
 
 
-def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
+def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLACEHOLDERS):
     preflight()
     if plans is None:
         plans = {'accepted32': (32, False), 'refused33': (33, False),
@@ -73,7 +73,8 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
             deadline = time.monotonic() + 90
 
             def observe(stage, plan, rows, peer, when):
-                row = {'stage': stage, 'plan': plan, 'rows': rows, 'peer': peer, 'when': when}
+                row = {'stage': stage, 'plan': plan, 'rows': rows, 'peer': peer[0], 'peer_port': peer[1],
+                       'when': when}
                 observations.append(row)
                 log.write(json.dumps(row) + '\n')
 
@@ -90,7 +91,7 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
                     if (CONTROL / f'{plan_id}.release').exists():
                         sending = time.monotonic()
                         udp.sendto(response, peer)
-                        observe('sent', plan_id, 1, peer[0], sending)
+                        observe('sent', plan_id, 1, peer, sending)
                         publish(CONTROL / f'{plan_id}.sent.json', {'when': sending})
                         pending = None
                 try:
@@ -113,8 +114,10 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
                     seen.add(plan_id)
                 else:
                     plan_id, count, held = None, 1, False
-                observe('received', plan_id, count, peer[0], arrived)
-                addresses = [ip, *PLACEHOLDERS][:count]
+                observe('received', plan_id, count, peer, arrived)
+                addresses = [ip, *decoys][:count]
+                require(len(addresses) == count and len(set(addresses)) == count,
+                        'Synthetic answer did not contain the planned cardinality')
                 records = b''.join(struct.pack('!HHHIH', 0xc00c, 1, 1, 0, 4) + socket.inet_aton(item)
                                    for item in addresses)
                 opt = struct.pack('!BHHIH', 0, 41, 1232, 0, 0)
@@ -127,7 +130,7 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
                 else:
                     sending = time.monotonic()
                     udp.sendto(response, peer)
-                    observe('sent', plan_id, count, peer[0], sending)
+                    observe('sent', plan_id, count, peer, sending)
             require(pending is None and seen == plans.keys(),
                     'Backend did not finish the exact scenario')
             recovered = snapshot()
@@ -141,8 +144,9 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
 
 
 class AttemptTrace:
-    def __init__(self, ip):
+    def __init__(self, ip, *, decoys=PLACEHOLDERS):
         self.ip = ip
+        self.decoys = tuple(decoys)
         self.records = []
         self.worker = {}
         self.current = ContextVar('attempt', default=None)
@@ -220,9 +224,10 @@ class AttemptTrace:
             count = len(rows)
             require(count in (1, 32, 33) and all(item[:3] == (family, kind, protocol)
                     and item[4][1] == port for item in rows), 'Unexpected resolved rows')
-            require({item[4][0] for item in rows} == {self.ip, *PLACEHOLDERS[:count - 1]},
+            require({item[4][0] for item in rows} == {self.ip, *self.decoys[:count - 1]},
                     'Address set did not match the synthetic answer')
             record['rows'] = count
+            record['first_is_coordinator'] = rows[0][4][0] == self.ip
             return rows
 
         def joined(thread, *args, **kwargs):

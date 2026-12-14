@@ -214,14 +214,19 @@ jobs:
           unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
           d() { docker --host unix:///var/run/docker.sock "$@"; }
           wheels="$(mktemp -d "$HOME/.pcg-dns-wheels-XXXXXXXX")"
-          chmod 700 "$wheels"
-          printf 'WHEELHOUSE=%s\n' "$wheels" >> "$GITHUB_ENV"
+          floor_wheels="$(mktemp -d "$HOME/.pcg-dns-floor-wheels-XXXXXXXX")"
+          chmod 700 "$wheels" "$floor_wheels"
+          printf 'WHEELHOUSE=%s\nDNS_FLOOR_WHEELHOUSE=%s\n' "$wheels" "$floor_wheels" >> "$GITHUB_ENV"
           d pull python:3.12-slim
           test "$(d image inspect python:3.12-slim --format '{{.Os}} {{.Architecture}}')" = 'linux amd64'
-          d run --rm --pull never --user "$(id -u):$(id -g)" \
-            --mount "type=bind,src=$wheels,dst=/wheelhouse" \
-            python:3.12-slim python -m pip download --no-cache-dir --only-binary=:all: \
-            --dest /wheelhouse 'setuptools>=77' wheel 'httpx>=0.28,<0.29' 'h11>=0.16,<0.17'
+          download() {
+            d run --rm --pull never --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$1,dst=/wheelhouse" \
+              python:3.12-slim python -m pip download --no-cache-dir --only-binary=:all: \
+              --dest /wheelhouse 'setuptools>=77' wheel "$2" 'h11>=0.16,<0.17'
+          }
+          download "$wheels" 'httpx>=0.28,<0.29'
+          download "$floor_wheels" 'httpx==0.28.0'
       - name: Build offline and exercise the disposable mixed witness
         shell: bash
         timeout-minutes: 10
@@ -317,27 +322,36 @@ jobs:
           test -s "$evidence/report.json"
           printf 'Two-lane protected Compose embedded DNS witness PASS. Private report SHA-256 %s\n' \
             "$(sha256sum < "$evidence/report.json" | cut -d' ' -f1)"
-      - name: Exercise mixed numeric settlement during a blocked embedded DNS lookup
+      - name: Exercise hybrid cardinality and repeated blocked DNS on both HTTPX versions
         shell: bash
         timeout-minutes: 10
         run: |
           umask 077
           unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          evidence="$(mktemp -d "$HOME/.pcg-embedded-hybrid-XXXXXXXX")"
-          if python -m scripts.shared_mixed_dns_backend --wheelhouse "$WHEELHOUSE" \
-            --report "$evidence/report.json" --diagnostics "$evidence/stages.txt" \
-            > "$evidence/process.log" 2>&1; then
-            test -s "$evidence/report.json"
-            printf 'Mixed protected embedded DNS witness PASS. Private report SHA-256 %s\n' \
-              "$(sha256sum < "$evidence/report.json" | cut -d' ' -f1)"
-          else
-            result=$?
-            stage="$(tail -n 1 "$evidence/stages.txt" 2>/dev/null)" || stage=unknown
-            case "$stage" in
-              preflight|build|provision|bootstrap|coordinator|backend|clients|evidence|cleanup) ;;
-              *) stage=unknown ;;
-            esac
-            printf 'Mixed protected embedded DNS witness failed at %s.\n' "$stage"
-            exit "$result"
-          fi
+          for httpx_version in 0.28.0 0.28.1; do
+            wheels="$WHEELHOUSE"
+            if [ "$httpx_version" = 0.28.0 ]; then
+              wheels="$DNS_FLOOR_WHEELHOUSE"
+            fi
+            evidence="$(mktemp -d "$HOME/.pcg-embedded-hybrid-XXXXXXXX")"
+            python -m venv --system-site-packages "$evidence/venv"
+            runner="$evidence/venv/bin/python"
+            "$runner" -m pip install --no-index --find-links "$wheels" --no-deps "httpx==$httpx_version"
+            "$runner" -c 'from importlib.metadata import version; import sys; assert version("httpx") == sys.argv[1]' "$httpx_version"
+            if "$runner" -m scripts.shared_mixed_dns_backend --wheelhouse "$wheels" \
+              --report "$evidence/report.json" --diagnostics "$evidence/stages.txt" \
+              > "$evidence/process.log" 2>&1; then
+              "$runner" -m scripts.shared_f069_summary "$httpx_version" "$evidence/report.json"
+              printf 'Mixed protected embedded DNS witness PASS on HTTPX %s.\n' "$httpx_version"
+            else
+              result=$?
+              stage="$(tail -n 1 "$evidence/stages.txt" 2>/dev/null)" || stage=unknown
+              case "$stage" in
+                preflight|build|provision|bootstrap|coordinator|backend|clients|evidence|cleanup) ;;
+                *) stage=unknown ;;
+              esac
+              printf 'Mixed protected embedded DNS witness failed on HTTPX %s at %s.\n' "$httpx_version" "$stage"
+              exit "$result"
+            fi
+          done

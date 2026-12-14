@@ -10,6 +10,8 @@ import argparse
 import asyncio
 from contextlib import suppress
 import ipaddress
+from importlib.metadata import version
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -30,7 +32,9 @@ else:
     from shared_dns_witness import embedded_dns_preflight, require
 
 
-PLANS = {'refused': (0, False), 'hold1': (1, True)}
+WAVES = {'hold1': 'deadline', 'hold2': 'cancel', 'hold3': 'cancel'}
+PLANS = {'refused': (0, False), 'accepted32': (32, False), 'refused33': (33, False),
+         **dict.fromkeys(WAVES, (1, True))}
 PREFIX = ['start', 'lookup-enter', 'lookup-return', 'join']
 EXCHANGE = ['send', 'connect', 'tls']
 
@@ -62,14 +66,32 @@ def wait_for_marker(path, *, healthy=None):
         time.sleep(.05)
 
 
+def bridge_decoys(network, address, peer, occupied):
+    subnet = ipaddress.IPv4Network(network)
+    coordinator, guard = map(ipaddress.IPv4Address, (address, peer))
+    reserved = {ipaddress.IPv4Address(ip) for ip in occupied} | {coordinator, guard}
+    require(all(ip in subnet and ip not in (subnet.network_address, subnet.broadcast_address)
+                for ip in reserved) and subnet.num_addresses >= 128,
+            'The owned bridge cannot provide 32 unused answer addresses')
+    first, second = subnet.subnets()
+    near, far = (first, second) if coordinator in first else (second, first)
+    require(guard in near, 'Coordinator and Guard are not in the same owned bridge half')
+    decoys = tuple(str(ip) for ip in islice((ip for ip in far.hosts() if ip not in reserved), 32))
+    require(len(decoys) == 32 and not any(ipaddress.IPv4Address(ip) in reserved for ip in decoys),
+            'Could not provide 32 distinct unused answer addresses')
+    return decoys
+
+
 def serve_owned_peer(address, network, gateway):
     ordinary_bridge(address, network, gateway)
     peer_file = CONTROL / 'backend-peer.json'
     wait_for_marker(peer_file)
-    peer = json.loads(peer_file.read_text())['address']
+    enrolled = json.loads(peer_file.read_text())
+    peer = enrolled['address']
     require(ipaddress.IPv4Address(peer) in ipaddress.IPv4Network(network) and peer not in (address, gateway),
             'Expected the prevalidated Guard source address on the owned bridge')
-    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer)
+    decoys = bridge_decoys(network, address, peer, enrolled['occupied'])
+    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer, decoys=decoys)
 
 
 def guard_for(file, slot, host):
@@ -89,60 +111,80 @@ def bounded(peak, ready):
 
 async def native_guard(config_file, control):
     from .shared_dns_guard_client import Observe, closed_fd_evidence, fd_targets, until, work
+    from .shared_docker_dns_accounting import DockerDaemonCensus
 
     guard = guard_for(config_file, 'a', '127.0.0.1')
+    census = DockerDaemonCensus()
     trace = Observe('127.0.0.1', '127.0.0.1')
     proc = Path(f'/proc/{os.getpid()}')
     baseline = fd_targets(proc)
     work_dir = control.parent / 'native-work'
     work_dir.mkdir(mode=0o700)
-    async with asyncio.timeout(35):
+    async with asyncio.timeout(55):
         with trace.installed():
             await guard.start()
             session = guard._shared
             ready = trace.sample()
             ready_fds = fd_targets(proc)
-            task = asyncio.create_task(guard.run(work, str(work_dir), 'native', 21))
+            census.sample('idle')
+            pids = set(guard._workers)
+            require(len(pids) == 1, 'Expected one owned native worker')
+            settlements = {}
             try:
-                await until(lambda: (work_dir / 'native.started').exists(), seconds=10)
-                marker = json.loads((work_dir / 'native.started').read_text())
-                pid = marker['pid']
-                require(marker['ppid'] == os.getpid() and pid in guard._workers, 'Unowned native worker')
-                publish(control / 'native-active.json', {'when': time.monotonic()})
-                await until(lambda: (control / 'hold-logical.json').exists(), seconds=15)
-                require(not (control / 'hold1.sent.json').exists(), 'Premature backend release')
-                (work_dir / 'native.release').touch(exist_ok=False)
-                result = await task
-                require((result['pid'], result['value']) == (pid, 21), 'Incorrect native work result')
-                await until(lambda: not session.claims and not trace.active, seconds=5)
-                complete, = [row for row in trace.records if row['operation'] == '/v1/complete']
-                require(complete['receipt'] == {'state': 'SETTLED', 'reason': 'RETIRED', 'origin': 'CLIENT'}
-                        and complete['events'] == EXCHANGE and complete['cleanup_joined']
-                        and not (control / 'hold1.sent.json').exists(), 'Native settlement was not independently joined')
-                publish(control / 'native-settled.json', {'when': time.monotonic()})
-                require(fd_targets(proc) == ready_fds, 'Native warm descriptor identities changed')
+                for wave in WAVES:
+                    await until(lambda: (control / f'{wave}.start.json').is_file(), seconds=15)
+                    offset = len(trace.records)
+                    task = asyncio.create_task(guard.run(work, str(work_dir), wave, 21))
+                    try:
+                        await until(lambda: (work_dir / f'{wave}.started').is_file(), seconds=10)
+                        marker = json.loads((work_dir / f'{wave}.started').read_text())
+                        pid = marker['pid']
+                        require(marker['ppid'] == os.getpid() and pid in pids, 'Unowned native worker')
+                        publish(control / f'{wave}.native-active.json', {'when': time.monotonic()})
+                        await until(lambda: (control / f'{wave}.logical.json').is_file(), seconds=10)
+                        require(not (control / f'{wave}.sent.json').exists(), 'Premature backend release')
+                        census.sample(f'pending-{wave}')
+                        (work_dir / f'{wave}.release').touch(exist_ok=False)
+                        result = await task
+                        require((result['pid'], result['value']) == (pid, 21), 'Incorrect native work result')
+                        await until(lambda: not session.claims and not trace.active, seconds=5)
+                        complete, = [row for row in trace.records[offset:] if row['operation'] == '/v1/complete']
+                        require(complete['receipt'] == {'state': 'SETTLED', 'reason': 'RETIRED', 'origin': 'CLIENT'}
+                                and complete['events'] == EXCHANGE and complete['cleanup_joined']
+                                and not (control / f'{wave}.sent.json').exists(),
+                                'Native settlement was not independently joined')
+                        require(fd_targets(proc) == ready_fds, 'Native warm descriptor identities changed')
+                        settled = {'when': time.monotonic(), 'attempt': complete['attempt']}
+                        settlements[wave] = settled
+                        publish(control / f'{wave}.native-settled.json', settled)
+                    finally:
+                        (work_dir / f'{wave}.release').touch()
+                        if not task.done():
+                            task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await task
+                    await until(lambda: (control / f'{wave}.drained.json').is_file(), seconds=10)
+                    census.sample(f'drained-{wave}')
             finally:
-                (work_dir / 'native.release').touch()
-                if not task.done():
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
                 await guard.close()
-    require(guard.state == 'closed' and not Path(f'/proc/{pid}').exists(), 'Native worker was not reaped')
+    require(guard.state == 'closed' and all(not Path(f'/proc/{pid}').exists() for pid in pids),
+            'Native worker was not reaped')
     require(not trace.errors and not trace.threads and trace.active == 0
             and all(row['cleanup_joined'] and row['events'] == EXCHANGE for row in trace.records),
             'Unexpected native resolver or RPC lifecycle')
     peak = {key: max(sample[key] for sample in trace.samples) for key in ready}
     bounded(peak, ready)
     publish(control / 'native-report.json', {'ready': ready, 'peak': peak, 'samples': trace.samples,
-            'records': trace.records, 'worker': pid,
+            'records': trace.records, 'worker': pid, 'settlements': settlements,
+            'docker_daemon': census.report(), 'httpx': version('httpx'),
             'known_close_residual': closed_fd_evidence(proc, baseline, ready_fds, fd_targets(proc))})
 
 
-async def dns_guard(address):
+async def dns_guard(address, decoys, upstream):
     from pycompute_guard import UnavailableError
     from pycompute_guard._coordinator_protocol import Operation
     from shared_dns_guard_client import closed_fd_evidence, fd_targets, until, work
+    from shared_docker_dns_accounting import NamespaceCensus
 
     embedded_dns_preflight()
     options = [line.split()[1:] for line in Path('/etc/resolv.conf').read_text().splitlines()
@@ -153,10 +195,26 @@ async def dns_guard(address):
     guard = guard_for(Path('/enrollment/shared.json'), 'b', HOST)
     work_dir = Path('/tmp/guard-work')
     work_dir.mkdir(mode=0o700)
-    trace = AttemptTrace(address)
+    trace = AttemptTrace(address, decoys=decoys)
     proc = Path(f'/proc/{os.getpid()}')
     baseline = fd_targets(proc)
     tasks = {}
+    census = NamespaceCensus(upstream)
+    cardinality = {}
+    waves = []
+    drained_threads = set()
+
+    def kernel_tasks():
+        return {entry.name for entry in (proc / 'task').iterdir()}
+
+    def joined_threads():
+        threads = set(trace.worker) - drained_threads
+        require(all(not thread.is_alive() and thread.native_id is not None for thread in threads),
+                'Expected only positively joined resolver workers at drain')
+        return threads
+
+    def task_ids(threads):
+        return {str(thread.native_id) for thread in threads}
 
     def launch(name, value):
         tasks[name] = asyncio.create_task(guard.run(work, str(work_dir), name, value))
@@ -169,92 +227,173 @@ async def dns_guard(address):
 
     async def drained():
         await until(lambda: session.gate and not session.claims and not transport._active, seconds=10)
-        require(fd_targets(proc) == ready_fds, 'DNS Guard warm descriptor identities changed')
+        threads = joined_threads()
+        joined_ids = task_ids(threads)
 
-    async with asyncio.timeout(35):
+        def kernel_drained():
+            current = kernel_tasks()
+            require(ready_tasks <= current and current - ready_tasks <= joined_ids,
+                    'Unexpected DNS Guard kernel task identities at drain')
+            return current == ready_tasks
+
+        await until(kernel_drained, seconds=1)
+        drained_threads.update(threads)
+        sample = snapshot()
+        require(fd_targets(proc) == ready_fds and all(sample[key] == ready[key]
+                for key in ('threads', 'fds', 'sockets')), 'DNS Guard warm resources changed')
+        trace.samples.append(sample)
+        return sample
+
+    async def successful(name, value):
+        task = launch(name, value)
+        marker_file = work_dir / f'{name}.started'
+        await until(lambda: marker_file.exists() or task.done(), seconds=10)
+        require(marker_file.is_file(), f'Expected real worker for {name}')
+        marker = json.loads(marker_file.read_text())
+        require(marker['ppid'] == os.getpid() and marker['pid'] in pids, 'Unowned DNS worker')
+        (work_dir / f'{name}.release').touch(exist_ok=False)
+        result = await task
+        require((result['pid'], result['value']) == (marker['pid'], value), 'Incorrect DNS work result')
+        await drained()
+
+    async with asyncio.timeout(55):
         with trace.observe():
             await guard.start()
             session = guard._shared
             transport = session.rpc._client
             await until(lambda: session.gate and not session.claims and not transport._active, seconds=10)
+            startup_threads = joined_threads()
+            startup_ids = task_ids(startup_threads)
+            await until(lambda: not kernel_tasks().intersection(startup_ids), seconds=1)
+            drained_threads.update(startup_threads)
+            ready_tasks = kernel_tasks()
+            pids = set(guard._workers)
+            require(len(pids) == session.capacity == session._limit == 1, 'Expected one real DNS lane and worker')
             ready = snapshot()
             ready_fds = fd_targets(proc)
             trace.samples.append(ready)
+            census.sample('idle')
             sampler = asyncio.create_task(trace.sample_until_cancelled())
             try:
-                await until(lambda: (CONTROL / 'native-active.json').exists(), seconds=10)
-                offset = len(trace.records)
-                publish(PLAN, ['refused', *PLANS['refused']])
-                await unavailable(launch('refused', -1))
-                await drained()
-                refused = trace.one(offset, Operation.ACQUIRE.value, 1)
-                require(refused['resolver_error'] == socket.EAI_NONAME and stages(refused) == PREFIX
-                        and refused['cleanup_joined'] and not (work_dir / 'refused.started').exists(),
-                        'Negative DNS answer reached TCP or work')
+                for name in ('refused', 'accepted32', 'refused33'):
+                    offset = len(trace.records)
+                    publish(PLAN, [name, *PLANS[name]])
+                    if name == 'accepted32':
+                        await successful(name, 32)
+                    else:
+                        await unavailable(launch(name, -1))
+                        await drained()
+                    observed = trace.one(offset, Operation.ACQUIRE.value, 1)
+                    if name == 'accepted32':
+                        require(observed['rows'] == 32 and observed['first_is_coordinator']
+                                and stages(observed) == PREFIX + EXCHANGE and observed['cleanup_joined']
+                                and observed['receipt']['state'] == 'GRANTED',
+                                'Real 32-row answer did not grant after exactly one verified TLS connection')
+                    else:
+                        require(stages(observed) == PREFIX and observed['cleanup_joined']
+                                and observed['outcome'] == 'UNAVAILABLE'
+                                and not (work_dir / f'{name}.started').exists(),
+                                'Refused answer reached TCP or work')
+                        require(observed.get('rows') == 33 if name == 'refused33'
+                                else observed['resolver_error'] == socket.EAI_NONAME,
+                                'Unexpected real NSS refusal')
+                    cardinality[name] = observed['attempt']
 
-                offset = len(trace.records)
-                publish(PLAN, ['hold1', *PLANS['hold1']])
-                blocked_task = launch('hold1', -2)
-                await until(lambda: (CONTROL / 'hold1.pending.json').exists(), seconds=5)
-                attempt = transport._active[1]
-                blocked = trace.one(offset, Operation.ACQUIRE.value, 1)
-                pending = snapshot()
-                trace.samples.append(pending)
-                require(stages(blocked) == PREFIX[:2] and len(session.claims) == 1
-                        and pending['threads'] > ready['threads'] and pending['sockets'] > ready['sockets'],
-                        'Actual reservation, libc helper or backend socket missing')
-                await unavailable(blocked_task)
-                await until(lambda: attempt.outcome is not None, seconds=5)
-                require(attempt.outcome.kind.value == 'TIMEOUT' and not attempt.cleanup_joined
-                        and transport._active.get(1) is attempt and len(session.claims) == 1,
-                        'Logical expiry released its physical reservation')
-                publish(CONTROL / 'hold-logical.json', {'when': time.monotonic()})
-                await until(lambda: (CONTROL / 'native-settled.json').exists(), seconds=2)
-                require(not attempt.cleanup_joined and transport._active.get(1) is attempt
-                        and not (CONTROL / 'hold1.sent.json').exists(), 'DNS hold ended before native settlement')
-                release_at = time.monotonic()
-                (CONTROL / 'hold1.release').touch(exist_ok=False)
-                await drained()
-                require(attempt.cleanup_joined and blocked['rows'] == 1 and stages(blocked) == PREFIX
-                        and blocked['events'][2][1] >= release_at
-                        and not (work_dir / 'hold1.started').exists(), 'Late answer reached TCP or work')
+                for wave, mode in WAVES.items():
+                    publish(CONTROL / f'{wave}.start.json', {})
+                    await until(lambda: (CONTROL / f'{wave}.native-active.json').is_file(), seconds=10)
+                    offset = len(trace.records)
+                    publish(PLAN, [wave, *PLANS[wave]])
+                    blocked_task = launch(wave, -2)
+                    await until(lambda: (CONTROL / f'{wave}.pending.json').is_file(), seconds=5)
+                    attempt = transport._active[1]
+                    blocked = trace.one(offset, Operation.ACQUIRE.value, 1)
+                    pending = snapshot()
+                    trace.samples.append(pending)
+                    census.sample(f'pending-{wave}')
+                    require(stages(blocked) == PREFIX[:2] and len(session.claims) == 1
+                            and pending['threads'] > ready['threads'] and pending['sockets'] > ready['sockets'],
+                            'Actual reservation, libc helper or backend socket missing')
+                    cancellations = []
+                    if mode == 'deadline':
+                        await unavailable(blocked_task)
+                    else:
+                        cancelled_at = time.monotonic()
+                        require(blocked_task.cancel(), 'Caller cancellation was not accepted')
+                        cancellations.append({'when': cancelled_at, 'accepted': True})
+                        with suppress(asyncio.CancelledError):
+                            await blocked_task
+                        require(blocked_task.cancelled() and not attempt.cleanup_joined
+                                and transport._active.get(1) is attempt and len(session.claims) == 1,
+                                'Caller cancellation released its physical reservation')
+                        duplicate_at = time.monotonic()
+                        require(not blocked_task.cancel() and not attempt.cleanup_joined
+                                and transport._active.get(1) is attempt,
+                                'A repeated cancellation changed physical ownership')
+                        cancellations.append({'when': duplicate_at, 'accepted': False})
+                    await until(lambda: attempt.outcome is not None, seconds=5)
+                    require(attempt.outcome.kind.value in {'TIMEOUT', 'CANCELLED'}
+                            and not attempt.cleanup_joined and transport._active.get(1) is attempt
+                            and len(session.claims) == 1, 'Logical end released its physical reservation')
+                    logical_at = time.monotonic()
+                    publish(CONTROL / f'{wave}.logical.json', {'when': logical_at})
+                    await until(lambda: (CONTROL / f'{wave}.native-settled.json').is_file(), seconds=2)
+                    require(not attempt.cleanup_joined and transport._active.get(1) is attempt
+                            and not (CONTROL / f'{wave}.sent.json').exists(),
+                            'DNS hold ended before native settlement')
+                    release_at = time.monotonic()
+                    (CONTROL / f'{wave}.release').touch(exist_ok=False)
+                    drained_sample = await drained()
+                    census.sample(f'drained-{wave}')
+                    predecessor = session.lanes[0].history.prior
+                    require(attempt.cleanup_joined and blocked['rows'] == 1 and stages(blocked) == PREFIX
+                            and blocked['events'][2][1] >= release_at
+                            and (predecessor.seq, predecessor.state, predecessor.reason,
+                                 predecessor.origin, predecessor.uncertain)
+                            == (blocked['seq'], 'CANCELLED', 'SEALED_UNSEEN', None, False)
+                            and not (work_dir / f'{wave}.started').exists(), 'Late answer reached TCP or work')
+                    waves.append({'wave': wave, 'caller_outcome': mode, 'cancellations': cancellations,
+                                  'attempt': blocked['attempt'], 'logical_at': logical_at,
+                                  'release_at': release_at, 'pending': pending, 'drained': drained_sample,
+                                  'terminal_predecessor': predecessor.state, 'terminal_sequence': predecessor.seq,
+                                  'terminal_reason': predecessor.reason, 'terminal_origin': predecessor.origin})
+                    publish(CONTROL / f'{wave}.drained.json', {})
 
-                fresh = launch('fresh', 22)
-                await until(lambda: (work_dir / 'fresh.started').exists(), seconds=10)
-                marker = json.loads((work_dir / 'fresh.started').read_text())
-                pid = marker['pid']
-                require(marker['ppid'] == os.getpid() and pid in guard._workers, 'Unowned DNS worker')
-                (work_dir / 'fresh.release').touch(exist_ok=False)
-                result = await fresh
-                await drained()
-                require((result['pid'], result['value']) == (pid, 22), 'Incorrect post-timeout result')
+                fresh_offset = len(trace.records)
+                await successful('fresh', 22)
+                fresh = trace.one(fresh_offset, Operation.ACQUIRE.value, 1)
+                require(fresh['receipt']['state'] == 'GRANTED' and stages(fresh) == PREFIX + EXCHANGE,
+                        'Fresh recovery did not grant after an independent verified lookup')
             finally:
                 sampler.cancel()
                 with suppress(asyncio.CancelledError):
                     await sampler
-                (CONTROL / 'hold1.release').touch()
+                for wave in WAVES:
+                    (CONTROL / f'{wave}.release').touch()
                 for name, task in tasks.items():
                     if not task.done():
                         (work_dir / (name + '.release')).touch()
                         task.cancel()
                 await asyncio.gather(*tasks.values(), return_exceptions=True)
                 await guard.close()
-    require(guard.state == 'closed' and not Path(f'/proc/{pid}').exists(), 'DNS worker was not reaped')
+    require(guard.state == 'closed' and all(not Path(f'/proc/{pid}').exists() for pid in pids),
+            'DNS worker was not reaped')
     require(not trace.active and all(not thread.is_alive() for thread in trace.worker)
             and all(row['cleanup_joined'] and stages(row) in (PREFIX, PREFIX + EXCHANGE, [])
                     for row in trace.records), 'DNS attempt did not positively drain')
     peak = {key: max(sample[key] for sample in trace.samples) for key in ready}
     bounded(peak, ready)
     publish(CONTROL / 'dns-report.json', {'ready': ready, 'peak': peak, 'samples': trace.samples,
-            'records': trace.records, 'blocked_attempt': blocked['attempt'], 'refused_attempt': refused['attempt'],
-            'release_at': release_at, 'worker': pid, 'pending': pending,
+            'records': trace.records, 'cardinality': cardinality, 'waves': waves, 'fresh_attempt': fresh['attempt'],
+            'workers_reaped': sorted(pids), 'namespace_resolver': census.report(),
+            'httpx': version('httpx'),
             'known_close_residual': closed_fd_evidence(proc, baseline, ready_fds, fd_targets(proc))})
 
 
 def container_source():
     directory = Path(__file__).parent
     names = ('shared_mixed_dns_backend.py', 'shared_embedded_dns_backend_client.py',
-             'shared_dns_guard_client.py', 'shared_dns_witness.py')
+             'shared_dns_guard_client.py', 'shared_dns_witness.py', 'shared_docker_dns_accounting.py')
     files = {name: (directory / name).read_text() for name in names}
     return ('import os,sys; from pathlib import Path; '
             'os.umask(0o077); root=Path("/tmp/witness"); root.mkdir(mode=0o700); '
@@ -275,16 +414,51 @@ def reconcile(control, peer):
             and {row['peer'] for row in (*requests, *responses)} == {peer}
             and sorted(row['rows'] for row in requests) == sorted(row.get('rows', 0) for row in lookups),
             'Sidecar request, answer and real libc results did not match')
-    request, response = (row['when'] for row in upstream['queries'] if row['plan'] == 'hold1')
-    refused = dns['records'][dns['refused_attempt']]
-    held = dns['records'][dns['blocked_attempt']]
-    require(refused['resolver_error'] == socket.EAI_NONAME and stages(refused) == PREFIX
-            and stages(held) == PREFIX and request < load('hold-logical')['when']
-            < load('native-settled')['when'] < dns['release_at'] < response < held['events'][2][1],
-            'Real backend did not physically enclose the independent native settlement')
-    return {'native': native, 'dns': dns, 'backend': upstream,
-            'native_active_at': load('native-active')['when'],
-            'logical_end_at': load('hold-logical')['when'], 'native_settled_at': load('native-settled')['when']}
+    require(native['httpx'] == dns['httpx'], 'Native and DNS Guard HTTPX versions differ')
+
+    def backend_exchange(plan, attempt):
+        query, answer = [row for row in upstream['queries'] if row['plan'] == plan]
+        require(query['stage'] == 'received' and answer['stage'] == 'sent'
+                and query['rows'] == answer['rows'] == attempt.get('rows', 0)
+                and query['peer_port'] == answer['peer_port']
+                and attempt['events'][1][1] < query['when'] < answer['when'] < attempt['events'][2][1],
+                'Observed lookup and actual backend packet times did not agree')
+        return query, answer
+
+    for plan, index in dns['cardinality'].items():
+        backend_exchange(plan, dns['records'][index])
+    for wave in dns['waves']:
+        name = wave['wave']
+        held = dns['records'][wave['attempt']]
+        query, answer = backend_exchange(name, held)
+        settled = native['settlements'][name]
+        active = load(f'{name}.native-active')['when']
+        namespace = dns['namespace_resolver']['samples'][f'pending-{name}']
+        forwarder, = namespace['forwarded']
+        require(forwarder['local'] == [query['peer'], query['peer_port']],
+                'Held Docker forwarder socket did not match the backend packet')
+        daemon = native['docker_daemon'].get('samples', {})
+        pending_daemon = daemon.get(f'pending-{name}', {})
+        drained_daemon = daemon.get(f'drained-{name}', {})
+        if pending_daemon.get('fd_access') == 'read':
+            require({sock['inode'] for sock in (*namespace['listeners'], forwarder)}
+                    <= set(pending_daemon['socket_inodes']), 'Expected Docker daemon socket ownership')
+        if drained_daemon.get('fd_access') == 'read':
+            require(forwarder['inode'] not in drained_daemon['socket_inodes'],
+                    'Held forwarder socket remained in the Docker daemon descriptor table')
+        require(stages(held) == PREFIX and active < query['when'] < wave['logical_at']
+                < settled['when'] < wave['release_at'] < answer['when'] < held['events'][2][1]
+                < held['events'][3][1], 'Real backend did not physically enclose the native settlement')
+        for cancellation in wave['cancellations']:
+            require(query['when'] < cancellation['when'] < wave['logical_at'],
+                    'Caller cancellation was not observed before transport expiry and join')
+        wave.update(native_settled_at=settled['when'], backend_received_at=query['when'],
+                    backend_sent_at=answer['when'], physical_join_at=held['events'][3][1])
+    final, = [wave for wave in dns['waves'] if wave['wave'] == next(reversed(WAVES))]
+    fresh = dns['records'][dns['fresh_attempt']]
+    require(fresh['events'][0][1] > final['physical_join_at'] and fresh['seq'] == final['terminal_sequence'] + 1,
+            'Fresh work was attempted before physical cleanup')
+    return {'native': native, 'dns': dns, 'backend': upstream}
 
 
 def run_host(wheelhouse, report, mark):
@@ -410,10 +584,13 @@ def run_host(wheelhouse, report, mark):
         require(set(smoke.net()['Containers']) == {coordinator, backend_id, participant_id},
                 'Unexpected active bridge peers')
         require(peer not in (upstream_ip, address, subnet['Gateway']), 'Unexpected DNS participant identity')
-        publish(smoke.control / 'backend-peer.json', {'address': peer})
+        enrolled = {'address': peer, 'occupied': [address, upstream_ip, subnet['Gateway']],
+                    'upstream': upstream_ip}
+        bridge_decoys(subnet['Subnet'], address, peer, enrolled['occupied'])
+        publish(smoke.control / 'backend-peer.json', enrolled)
         wait_for_marker(smoke.control / 'backend-ready.json',
                         healthy=lambda: smoke.state(upstream)['Running'] and smoke.state(participant)['Running'])
-        publish(smoke.control / 'dns-ready.json', {})
+        publish(smoke.control / 'dns-ready.json', enrolled)
         try:
             smoke.wait_exit(participant, 'embedded-DNS protected Guard')
             require(smoke.native.wait(timeout=10) == 0, 'Native numeric protected Guard did not exit cleanly')
@@ -424,7 +601,7 @@ def run_host(wheelhouse, report, mark):
         result = reconcile(smoke.control, peer)
         smoke.drained()
         smoke.closed_slots()
-        expected = {'a': 1, 'b': 3}
+        expected = {'a': len(WAVES), 'b': len(WAVES) + 4}
         for label, seq in expected.items():
             slot = smoke.status('python', '-c', SLOT_STATUS, f'slot-{label}')
             lane, = slot['items']
@@ -456,7 +633,9 @@ def main():
         else:
             ordinary_bridge(address, network, gateway)
             wait_for_marker(CONTROL / 'dns-ready.json')
-            asyncio.run(dns_guard(address))
+            enrolled = json.loads((CONTROL / 'dns-ready.json').read_text())
+            decoys = bridge_decoys(network, address, enrolled['address'], enrolled['occupied'])
+            asyncio.run(dns_guard(address, decoys, enrolled['upstream']))
         return
     if len(sys.argv) == 4 and sys.argv[1] == '--native':
         asyncio.run(native_guard(Path(sys.argv[2]), Path(sys.argv[3])))

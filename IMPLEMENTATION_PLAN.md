@@ -123,11 +123,26 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 
 **Models:** Sol for implementation and correctness verification. **Work:** P3-01 through P3-05.
 
-1. Specify measurable weighted fairness, priority, starvation prevention, and idle reservation borrowing. Introduce these incrementally and verify behavior under skewed demand and unequal task durations.
+The [D-05 proposal](docs/design/10-advanced-resource-sharing.md) defines
+the policy and verification scope for approval. The working baseline is
+the published v0.2.0 source at
+`6f4ba971fece22add7dad3b8375f3a4d523e3403`. Begin implementation after
+D-05 is recorded. Treat proposed reference-scope changes as pending until
+that approval.
+
+| Work | Depends on | Implementation and checks |
+| --- | --- | --- |
+| P3-01 | D-05 | Coordinator policy, config, owner and storage. Verify fairness, eligibility, reruns, rollback and recovered selection order in coordinator unit and real-service integration tests. |
+| P3-02 | D-05 | Guard config, task options and both local and shared claim lifecycles. Verify byte accounting and queue behavior in Guard unit tests and shared-service integration tests. P3-01 and P3-02 may proceed separately where their changes do not overlap. |
+| P3-03 | P3-01 and P3-02 | Linux measurement and coordinator admission. Verify deterministic pressure and churn traces, then witness memory-driven adaptation under the declared cgroup envelope. |
+| P3-04 | P3-01 and P3-02, then P3-03 for combined pressure coverage | Native deployment examples and shared lifecycle/recovery tests. Witness two explicitly supervised API processes, retirement, and replacement with independent identities and process/ledger evidence. |
+| P3-05 and P3-G | P3-01–P3-04 | Benchmark harness, supported deployment and operator documentation, and release artifacts. Run the approved native and Compose trials, final regressions, independent integration audit and clean artifact installs. D-08 governs publication. |
+
+1. Specify measurable weighted fairness, priority, starvation prevention, and idle reservation borrowing. The D-05 proposal gives each eligible project a minimum share of grant turns and uses weight to express priority. Verify behavior under skewed demand and unequal task durations.
 2. Add estimated per-task memory admission with documented units, conservative handling of missing estimates, and explicit reporting of OS hard limits. Add external pressure monitoring and adaptive admission with stabilization windows, hysteresis, cooldowns, and bounded changes.
 3. Improve worker recovery. Verify multiple API worker processes across restart and contention using shared budgets and unique instance identities. Phase 2 may exercise multiple processes in tests. Official multi-worker support starts after this gate passes.
 
-**Exit gate.** Sustained demand and mixed priorities meet approved fairness and starvation bounds. Admission can shrink below current occupancy while existing reservations stay accounted for. Short spikes and sustained pressure produce the tested policy responses. Concurrency never exceeds verified budgets through worker churn. Benchmark and release evidence cover new policies and the supported multi-worker deployment.
+**Exit gate.** Sustained demand and mixed weights meet approved fairness and starvation bounds. Admission can shrink below current occupancy while existing reservations stay accounted for. Short spikes and sustained pressure produce the tested policy responses. Concurrency stays within verified budgets through worker churn. Benchmark and release evidence cover new policies and the supported multi-worker deployment.
 
 ## Phase 4 — Observability (v0.4.0)
 

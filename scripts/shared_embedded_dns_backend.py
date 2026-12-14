@@ -31,13 +31,13 @@ else:
     from shared_embedded_dns_backend_client import HOST, PORTS
 
 
-def configure(root: Path):
-    """Extend only the freshly provisioned domain and reissue its two DNS SANs."""
+def issue_leaf(root: Path, identities: tuple[str, ...]):
+    """Reissue the leaf and trust files of a freshly provisioned witness."""
     certs = root / 'offline-ca'
     ca, key, request, leaf, server = (certs / name for name in
                                       ('ca.pem', 'ca.key', 'renew.csr', 'leaf.ext', 'server.pem'))
     leaf.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
-                    f'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:coordinator,DNS:{HOST}\n')
+                    f'extendedKeyUsage=serverAuth\nsubjectAltName={",".join(identities)}\n')
     run('openssl', 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
         '-keyout', str(key), '-out', str(ca), '-subj', '/CN=Synthetic embedded-DNS operator CA',
         '-days', '7', '-addext', 'basicConstraints=critical,CA:TRUE',
@@ -52,10 +52,17 @@ def configure(root: Path):
     key.unlink()
     san = run('openssl', 'x509', '-in', str(server), '-noout', '-ext', 'subjectAltName',
               capture=True).stdout.splitlines()
-    require(san[1].strip() == f'DNS:coordinator, DNS:{HOST}', 'Expected exact DNS-only server identity')
+    displayed = [identity.replace('IP:', 'IP Address:', 1) if identity.startswith('IP:')
+                 else identity for identity in identities]
+    require(san[1].strip().split(', ') == displayed, 'Expected exact fixture server identity')
     (root / 'coordinator/server.pem').write_bytes(server.read_bytes())
     for role in ('app-a', 'app-b', 'operator'):
         (root / role / 'ca.pem').write_bytes(ca.read_bytes())
+
+
+def configure(root: Path):
+    """Extend only the freshly provisioned two-lane Compose domain."""
+    issue_leaf(root, ('DNS:coordinator', f'DNS:{HOST}'))
     file = root / 'coordinator/config.json'
     config = json.loads(file.read_text())
     config['global_limit'] = 2

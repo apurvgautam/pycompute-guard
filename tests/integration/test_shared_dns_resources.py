@@ -142,6 +142,8 @@ class _ObserveNative:
         self.connects = []
         self.samples = []
         self.hold = None
+        self.idle_tasks = set(os.listdir("/proc/self/task"))
+        self.drained_joins = 0
 
     def sample(self):
         self.samples.append(_resources())
@@ -208,15 +210,29 @@ class _ObserveNative:
         ):
             yield
 
-    def assert_released(self, baseline):
+    async def assert_released(self, baseline):
+        assert all(not worker.is_alive() for _, worker, _ in self.lookups)
+        assert len(self.joins) == len(self.lookups)
+        assert set(self.joins) == {worker for _, worker, _ in self.lookups}
+        joined_tasks = {str(worker.native_id) for worker in self.joins[self.drained_joins:]}
+        assert len(self.idle_tasks) == baseline.threads
+
+        # CPython can finish a thread join before /proc drops its task.
+        # Wait only for joined resolver TIDs, then require the original
+        # kernel census before starting another attempt.
+        def kernel_released():
+            tasks = set(os.listdir("/proc/self/task"))
+            assert self.idle_tasks <= tasks
+            assert tasks - self.idle_tasks <= joined_tasks, "unexpected extra Linux task"
+            return tasks == self.idle_tasks
+
+        await _until(kernel_released)
         self.sample()
         current = self.samples[-1]
         assert (current.threads, current.fds, current.sockets) == (
             baseline.threads, baseline.fds, baseline.sockets,
         )
-        assert all(not worker.is_alive() for _, worker, _ in self.lookups)
-        assert len(self.joins) == len(self.lookups)
-        assert set(self.joins) == {worker for _, worker, _ in self.lookups}
+        self.drained_joins = len(self.joins)
 
     def summarize(self, baseline, *, max_reservations):
         # Finite regression allowances relative to a warmed local process;
@@ -268,7 +284,7 @@ async def test_localhost_nss_refusal_recovery_and_physical_join(dns_service, rec
         with refused.installed():
             for _ in range(8):
                 await call(status, AttemptKind.UNAVAILABLE)
-                refused.assert_released(baseline)
+                await refused.assert_released(baseline)
         assert refused.connects == [ports[Listener.OBSERVE]] * 8
         assert [port for port, _, _ in refused.lookups] == refused.connects
         refusal_metrics = refused.summarize(baseline, max_reservations=1)
@@ -282,16 +298,16 @@ async def test_localhost_nss_refusal_recovery_and_physical_join(dns_service, rec
         with recovered.installed():
             # Retry the same logical request once the real coordinator is listening.
             assert (await call(status))["status"] == "NEVER"
-            recovered.assert_released(baseline)
+            await recovered.assert_released(baseline)
             registered = await call(build_request(Operation.REGISTER, {
                 **domain, "expected_generation": 0, "boot_nonce": nonce,
             }))
             assert registered["status"] == "ACTIVE" and registered["generation"] == 1
-            recovered.assert_released(baseline)
+            await recovered.assert_released(baseline)
             for seq in range(1, 9):
                 lane = {**domain, "generation": 1, "boot_nonce": nonce, "lane": 1, "seq": seq}
                 assert (await call(build_request(Operation.ACQUIRE, {**lane, "wait_ms": 0})))["state"] == "GRANTED"
-                recovered.assert_released(baseline)
+                await recovered.assert_released(baseline)
                 entered, release = threading.Event(), threading.Event()
                 recovered.hold = (ports[Listener.OBSERVE], entered, release)
                 attempt = client.attempt(status, lanes=8)
@@ -323,10 +339,10 @@ async def test_localhost_nss_refusal_recovery_and_physical_join(dns_service, rec
                     with pytest.raises(asyncio.CancelledError):
                         await run
                 assert attempt.cleanup_joined and not held_worker.is_alive()
-                recovered.assert_released(baseline)
+                await recovered.assert_released(baseline)
                 # Same reservation may now retry, with fresh actual resolution.
                 assert (await call(status))["status"] == "ACTIVE"
-                recovered.assert_released(baseline)
+                await recovered.assert_released(baseline)
             assert not client._active
     acquire, observe, settle = (ports[kind] for kind in (Listener.ACQUIRE, Listener.OBSERVE, Listener.SETTLEMENT))
     assert [port for port, _, _ in recovered.lookups] == [observe, observe] + [acquire, observe, settle, observe] * 8

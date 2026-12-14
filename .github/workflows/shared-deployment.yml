@@ -304,3 +304,40 @@ jobs:
             }
           python scripts/shared_c10_summary.py recovery compose "$evidence/report.jsonl"
           echo 'Internal Compose operator recovery after fixture retirement PASS (noncertifying).'
+      - name: Exercise a controlled embedded DNS backend with a two-lane Compose Guard
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-embedded-compose-XXXXXXXX")"
+          python -m scripts.shared_embedded_dns_backend --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" > "$evidence/process.log" 2>&1
+          test -s "$evidence/report.json"
+          printf 'Two-lane protected Compose embedded DNS witness PASS. Private report SHA-256 %s\n' \
+            "$(sha256sum < "$evidence/report.json" | cut -d' ' -f1)"
+      - name: Exercise mixed numeric settlement during a blocked embedded DNS lookup
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-embedded-hybrid-XXXXXXXX")"
+          if python -m scripts.shared_mixed_dns_backend --wheelhouse "$WHEELHOUSE" \
+            --report "$evidence/report.json" --diagnostics "$evidence/stages.txt" \
+            > "$evidence/process.log" 2>&1; then
+            test -s "$evidence/report.json"
+            printf 'Mixed protected embedded DNS witness PASS. Private report SHA-256 %s\n' \
+              "$(sha256sum < "$evidence/report.json" | cut -d' ' -f1)"
+          else
+            result=$?
+            stage="$(tail -n 1 "$evidence/stages.txt" 2>/dev/null)" || stage=unknown
+            case "$stage" in
+              preflight|build|provision|bootstrap|coordinator|backend|clients|evidence|cleanup) ;;
+              *) stage=unknown ;;
+            esac
+            printf 'Mixed protected embedded DNS witness failed at %s.\n' "$stage"
+            exit "$result"
+          fi

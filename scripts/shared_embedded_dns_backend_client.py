@@ -52,8 +52,11 @@ def isolated():
     require(not Path('/var/run/docker.sock').exists(), 'Unexpected Docker socket')
 
 
-def backend(ip):
-    isolated()
+def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None):
+    preflight()
+    if plans is None:
+        plans = {'accepted32': (32, False), 'refused33': (33, False),
+                 'hold1': (1, True), 'hold2': (1, True)}
     require(not Path('/enrollment').exists() and not Path('/ledger').exists(),
             'Backend must receive no coordinator data')
     pending = None
@@ -94,6 +97,7 @@ def backend(ip):
                     wire, peer = udp.recvfrom(1232)
                 except TimeoutError:
                     continue
+                require(allowed_peer is None or peer[0] == allowed_peer, 'Unexpected DNS packet source')
                 arrived = time.monotonic()
                 ident, flags, questions, answers, authority, extra = struct.unpack_from('!6H', wire)
                 end = 12 + len(QUESTION)
@@ -103,17 +107,19 @@ def backend(ip):
                         'Backend received an unexpected DNS datagram')
                 if PLAN.exists():
                     plan_id, count, held = json.loads(PLAN.read_text())
-                    require(plan_id in ('accepted32', 'refused33', 'hold1', 'hold2')
-                            and plan_id not in seen and count in (1, 32, 33), 'Invalid backend plan')
+                    require(plan_id not in seen and plans.get(plan_id) == (count, held),
+                            'Invalid backend plan')
                     PLAN.unlink()
                     seen.add(plan_id)
                 else:
                     plan_id, count, held = None, 1, False
                 observe('received', plan_id, count, peer[0], arrived)
+                addresses = [ip, *PLACEHOLDERS][:count]
                 records = b''.join(struct.pack('!HHHIH', 0xc00c, 1, 1, 0, 4) + socket.inet_aton(item)
-                                   for item in [ip, *PLACEHOLDERS[:count - 1]])
+                                   for item in addresses)
                 opt = struct.pack('!BHHIH', 0, 41, 1232, 0, 0)
-                response = struct.pack('!6H', ident, 0x8180, 1, count, 0, 1) + QUESTION + records + opt
+                flags = 0x8180 if count else 0x8183
+                response = struct.pack('!6H', ident, flags, 1, count, 0, 1) + QUESTION + records + opt
                 if held:
                     require(pending is None, 'More than one backend query was held')
                     pending = plan_id, response, peer, time.monotonic() + 4.5
@@ -122,7 +128,7 @@ def backend(ip):
                     sending = time.monotonic()
                     udp.sendto(response, peer)
                     observe('sent', plan_id, count, peer[0], sending)
-            require(pending is None and seen == {'accepted32', 'refused33', 'hold1', 'hold2'},
+            require(pending is None and seen == plans.keys(),
                     'Backend did not finish the exact scenario')
             recovered = snapshot()
             require(all(recovered[key] == peaks[key] == baseline[key] for key in ('threads', 'fds', 'sockets')),
@@ -204,7 +210,12 @@ class AttemptTrace:
                     (HOST, record['port'], socket.AF_INET, socket.SOCK_STREAM,
                      socket.IPPROTO_TCP, socket.AI_NUMERICSERV), 'Unexpected getaddrinfo call')
             event(record, 'lookup-enter')
-            rows = lookup(host, port, family, kind, protocol, flags)
+            try:
+                rows = lookup(host, port, family, kind, protocol, flags)
+            except socket.gaierror as error:
+                event(record, 'lookup-return')
+                record['resolver_error'] = error.errno
+                raise
             event(record, 'lookup-return')
             count = len(rows)
             require(count in (1, 32, 33) and all(item[:3] == (family, kind, protocol)

@@ -27,8 +27,20 @@ def event(i: int, *, project: str | None = None,
                                     9, 12, TraceOutcome.COMMITTED, changes, grants)
 
 
+def with_waiting_projects(events: list[WeightedTransactionTrace]) -> list[WeightedTransactionTrace]:
+    # Established waiting records for the other projects. Grant rows
+    # separately describe the promoted FIFO head at each decision.
+    waiting = tuple(LaneTraceChange(
+        f"backing-{p}", p, 2,
+        LaneTraceState(1, 0, "INITIAL", False, None),
+        LaneTraceState(1, 1, "QUEUED", False, 1),
+    ) for p in WEIGHTS)
+    prelude = replace(event(0), sequence=0, changes=waiting, grants=())
+    return [prelude, *events]
+
+
 def test_exact_weighted_window() -> None:
-    summary = summarize_weighted([event(i) for i in range(126)], WEIGHTS)
+    summary = summarize_weighted(with_waiting_projects([event(i) for i in range(126)]), WEIGHTS)
     assert summary["qualifying_windows"] == 1
     assert summary["lowest_normalized_jain"] == 1.0
     assert summary["jain_gate_met"]
@@ -37,30 +49,43 @@ def test_exact_weighted_window() -> None:
 
 def test_missing_eligibility_splits_window() -> None:
     events = [event(i) if i != 63 else event(i, eligible=(WHEEL[i % len(WHEEL)],)) for i in range(126)]
-    summary = summarize_weighted(events, WEIGHTS)
+    summary = summarize_weighted(with_waiting_projects(events), WEIGHTS)
     assert summary["excluded_opportunities"] == {"ineligible_project": 1}
     assert summary["qualifying_windows"] == 0
     assert summary["jain_gate_met"] is None
 
 
 def test_skips_while_eligible_are_visible() -> None:
-    summary = summarize_weighted([event(i, project="c") for i in range(20)], WEIGHTS)
-    assert summary["opportunity_floor_violations"] == ["a", "b"]
-    assert summary["peak_skipped_eligible_opportunities"] == {"a": 20, "b": 20, "c": 0}
+    summary = summarize_weighted(with_waiting_projects([event(i) for i in range(20)]), WEIGHTS)
+    assert summary["opportunity_floor_violations"] == []
+    assert summary["peak_skipped_eligible_opportunities"] == {"a": 6, "b": 3, "c": 1}
 
 
-@pytest.mark.parametrize("field", ["token", "deadline", "missing", "project"])
+@pytest.mark.parametrize("field", ["token", "wrong_owner", "deadline", "missing", "project", "bool_identity"])
 def test_rejects_broken_grant_evidence(field: str) -> None:
     row = event(0)
     grant = row.grants[0]
     broken = {
         "token": (replace(grant, token_index=7),),
+        "wrong_owner": (replace(grant, token_index=1),),
+        "bool_identity": (replace(grant, generation=True),),
         "deadline": (replace(grant, queued_deadline_ns=10),),
         "missing": (),
         "project": (replace(grant, project_id="b"),),
     }
     with pytest.raises(ValueError):
         summarize_weighted([replace(row, grants=broken[field])], WEIGHTS)
+
+
+def test_rejects_eligible_project_without_a_queued_lane() -> None:
+    with pytest.raises(ValueError, match="eligibility evidence"):
+        summarize_weighted([event(0)], WEIGHTS)
+
+
+def test_rejects_skipped_weighted_turn() -> None:
+    first, second = event(0), event(2)
+    with pytest.raises(ValueError, match="cycle order"):
+        summarize_weighted(with_waiting_projects([first, second]), WEIGHTS)
 
 
 def test_weighted_trace_round_trip(tmp_path: Path) -> None:
@@ -74,3 +99,8 @@ def test_weighted_trace_round_trip(tmp_path: Path) -> None:
     raw = shared_coordinator._event_row(row)
     (tmp_path / shared_coordinator.RAW).write_text(json.dumps(raw) + "\n")
     assert shared_smoke_report._coordinator_batch(tmp_path).events == [row]
+
+    raw["weighted_grants"][0]["eligible_projects"] = "abc"
+    (tmp_path / shared_coordinator.RAW).write_text(json.dumps(raw) + "\n")
+    with pytest.raises(ValueError, match="invalid_weighted_grant_format"):
+        shared_smoke_report._coordinator_batch(tmp_path)

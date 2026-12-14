@@ -373,9 +373,15 @@ def _coordinator_batch(directory: Path) -> CoordinatorTraceBatch:
                                           "after": LaneTraceState(**delta["after"])}) for delta in row["changes"])
         fields = {**row, "outcome": TraceOutcome(row["outcome"]), "changes": changes}
         if schema == 2:
-            grants = tuple(GrantTrace(**{**grant, "eligible_projects": tuple(grant["eligible_projects"])})
-                           for grant in fields.pop("weighted_grants"))
-            events.append(WeightedTransactionTrace(**fields, grants=grants))
+            rows = fields.pop("weighted_grants")
+            _require(type(rows) is list, "invalid_weighted_grants")
+            grants = []
+            for grant in rows:
+                _require(type(grant) is dict and type(grant.get("eligible_projects")) is list
+                         and all(type(project) is str for project in grant["eligible_projects"]),
+                         "invalid_weighted_grant_format")
+                grants.append(GrantTrace(**{**grant, "eligible_projects": tuple(grant["eligible_projects"])}))
+            events.append(WeightedTransactionTrace(**fields, grants=tuple(grants)))
         else:
             events.append(TransactionTrace(**fields))
     return CoordinatorTraceBatch(events, meta["dropped"], meta["collection_finalized"], meta["written_events"])

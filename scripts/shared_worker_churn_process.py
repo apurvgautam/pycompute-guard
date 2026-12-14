@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 import ctypes
 from dataclasses import dataclass
+import errno
 import os
 from pathlib import Path, PurePosixPath
 import select
@@ -29,7 +30,7 @@ admitted = os.read(gate, 1)
 os.close(gate)
 if admitted != b'1':
     sys.exit(75)
-os.execv(sys.executable, [sys.executable, *sys.argv[2:]])
+os.execv(sys.argv[2], sys.argv[2:])
 """
 
 
@@ -116,16 +117,20 @@ class Group(AbstractContextManager):
         require(maximum.isdecimal() and int(maximum) > 0, 'A finite cgroup memory.max is required')
         return {'max': int(maximum), 'current': int(self.read('memory.current'))}
 
-    def launch(self, command: tuple[str, ...], log: Path, *, pass_fds: tuple[int, ...] = ()) -> subprocess.Popen:
+    def launch(self, command: tuple[str, ...], log: Path, *, pass_fds: tuple[int, ...] = (),
+               launcher: Path | None = None) -> subprocess.Popen:
         require(self.exclusive and self.owner is None and not self.population() and not self.members(),
                 'A previous owner or process prevents launch')
         read_gate, write_gate = os.pipe()
         proc = None
         admitted = False
+        executable = (sys.executable, *command)
+        if launcher is not None:
+            executable = (str(launcher), *executable)
         try:
             with log.open('xb') as output:
                 proc = subprocess.Popen(
-                    (sys.executable, '-I', '-S', '-c', GATE, str(read_gate), *command),
+                    (sys.executable, '-I', '-S', '-c', GATE, str(read_gate), *executable),
                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                     pass_fds=(*pass_fds, read_gate), start_new_session=True,
                 )
@@ -149,10 +154,30 @@ class Group(AbstractContextManager):
                     proc.wait(timeout=3)
 
     def retire(self, owner: subprocess.Popen) -> dict:
-        require(self.owner is owner and owner.poll() is not None and not self.population() and not self.members(),
+        import fcntl
+
+        require(self.exclusive and self.owner is owner and owner.poll() is not None,
+                'Supervisor no longer owns the retired process and its cgroup')
+        self.check()
+        competing_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(competing_fd)
+            require((info.st_dev, info.st_ino) == self.identity, 'Pinned cgroup identity changed during retirement')
+            try:
+                fcntl.flock(competing_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise RuntimeError('The exclusive fixture cgroup lock was lost before retirement')
+        finally:
+            os.close(competing_fd)
+        fd = os.open('cgroup.procs', os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self.fd)
+        os.close(fd)
+        require(self.read('cgroup.type') == 'domain' and not self.population() and not self.members(),
                 'Owner or its pinned recursive cgroup has not retired')
         return {'name': self.name, 'device': self.identity[0], 'inode': self.identity[1],
-                'populated': 0, 'time_ns': time.monotonic_ns()}
+                'populated': 0, 'advisory_lock': 'held', 'supervisor_membership_open': 'writable',
+                'time_ns': time.monotonic_ns()}
 
     def release(self, owner: subprocess.Popen) -> None:
         self.retire(owner)
@@ -170,6 +195,45 @@ class ProcessStat:
 def stat(pid: int) -> ProcessStat:
     fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
     return ProcessStat(fields[0], int(fields[1]), int(fields[3]), int(fields[19]))
+
+
+def require_retired_session(session: int, known_children: dict[int, int]) -> None:
+    """Account for the old session and children adopted by this fixture supervisor."""
+    supervisor = os.getpid()
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        pid = int(entry.name)
+        try:
+            current = stat(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        require(current.session != session, 'A process remains in the retired fixture session')
+        require(current.parent != supervisor or known_children.get(pid) == current.start,
+                'The fixture supervisor has an unaccounted child')
+
+
+def cgroup_access(name: str) -> dict:
+    """Sample the app's own cgroup view without changing membership or limits."""
+    leaf = group_path(name)
+    maximum = (leaf / 'memory.max').read_text().strip()
+    require(maximum.isdecimal() or maximum == 'max', 'Invalid memory.max in the app cgroup view')
+    current = int((leaf / 'memory.current').read_text())
+    membership_files = {}
+    for group in (leaf, *leaf.parents):
+        if group != CGROUP_ROOT and CGROUP_ROOT not in group.parents:
+            break
+        for entry in ('cgroup.procs', 'cgroup.threads'):
+            try:
+                fd = os.open(group / entry, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            except OSError as exc:
+                state = 'denied' if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS) else 'unavailable'
+            else:
+                os.close(fd)
+                state = 'writable'
+            membership_files[str((group / entry).relative_to(CGROUP_ROOT))] = state
+    return {'memory_max': maximum, 'memory_current': current, 'membership_files': membership_files,
+            'mount_read_only': bool(os.statvfs(leaf).f_flag & os.ST_RDONLY)}
 
 
 class Identity(AbstractContextManager):

@@ -22,20 +22,27 @@ import time
 
 if __package__:
     from .shared_deployed_recovery import CLI, ROOT, Deployment, fixture_parent, interrupted, wait_for, write_new
-    from .shared_deployed_recovery_client import reaped_children
+    from .shared_deployed_recovery_client import publish, reaped_children
     from .shared_deployment_smoke import architecture, require, run
-    from .shared_worker_churn_process import Group, Identity, group_path, mounted_v2_root, process_group, stat, subreaper
+    from .shared_worker_churn_client import new_control_token
+    from .shared_worker_churn_process import (
+        Group, Identity, group_path, mounted_v2_root, process_group, require_retired_session, stat, subreaper,
+    )
 else:
     from shared_deployed_recovery import CLI, ROOT, Deployment, fixture_parent, interrupted, wait_for, write_new
-    from shared_deployed_recovery_client import reaped_children
+    from shared_deployed_recovery_client import publish, reaped_children
     from shared_deployment_smoke import architecture, require, run
-    from shared_worker_churn_process import Group, Identity, group_path, mounted_v2_root, process_group, stat, subreaper
+    from shared_worker_churn_client import new_control_token
+    from shared_worker_churn_process import (
+        Group, Identity, group_path, mounted_v2_root, process_group, require_retired_session, stat, subreaper,
+    )
 
 
 CLIENT = Path(__file__).with_name('shared_worker_churn_client.py')
 LABELS = (('slot-a', 'app-a'), ('slot-b', 'app-b'))
 CASES = (('loss-a', (0,)), ('loss-b', (1,)), ('loss-both', (0, 1)))
 LIMIT = 2
+EVIDENCE_SCOPE = {'workload': 'trusted-synthetic', 'native_d05_qualifying': False}
 
 
 def evidence_line(stream, value: dict) -> None:
@@ -58,9 +65,9 @@ def new_listener() -> socket.socket:
         raise
 
 
-def request(port: int, method: str, path: str, *, timeout: float = 3) -> tuple[int, dict]:
+def request(port: int, token: str, method: str, path: str, *, timeout: float = 3) -> tuple[int, dict]:
     with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)) as conn:
-        conn.request(method, path)
+        conn.request(method, path, headers={'Authorization': f'Bearer {token}'})
         response = conn.getresponse()
         return response.status, json.loads(response.read())
 
@@ -126,13 +133,15 @@ def check_budgets(envelope: Group, slots: tuple[Group, Group], allocations: tupl
 
 class Application:
     def __init__(self, group: Group, root: Path, shared: Path, memory: int | None, pool: ThreadPoolExecutor,
-                 identities: set[tuple[int, int]]):
+                 identities: set[tuple[int, int]], *, launcher: Path | None = None):
         self.group, self.root, self.memory, self.pool = group, root, memory, pool
         self.scope = ExitStack()
         self.jobs = []
         self.roles = {}
         self.identities = identities
+        self.orphan_observed_ns = None
         root.mkdir(mode=0o700)
+        self.token = new_control_token(root)
         settings = root / 'settings.json'
         write_new(settings, {'root': str(root), 'shared': str(shared), 'cgroup': group.name,
                              'memory_budget_bytes': memory})
@@ -140,7 +149,7 @@ class Application:
             self.port = listener.getsockname()[1]
             descriptor = listener.fileno()
             self.proc = group.launch((str(CLIENT), str(settings), str(descriptor)), root / 'uvicorn.log',
-                                     pass_fds=(descriptor,))
+                                     pass_fds=(descriptor,), launcher=launcher)
         try:
             self.roles['parent'] = self.identify(self.proc.pid, os.getpid())
             self.ready = self.state_with_claim(False)
@@ -158,7 +167,7 @@ class Application:
     def state_with_claim(self, expected: bool) -> dict:
         def observe():
             try:
-                status, state = request(self.port, 'GET', '/state', timeout=.5)
+                status, state = request(self.port, self.token, 'GET', '/state', timeout=.5)
             except (OSError, http.client.HTTPException):
                 return None
             require(status == 200 and state['pid'] == self.proc.pid and state['workers'] == 1,
@@ -171,7 +180,7 @@ class Application:
     def start_work(self, name: str):
         directory = self.root / name
         directory.mkdir(mode=0o700)
-        future = self.pool.submit(request, self.port, 'POST', f'/work/{name}', timeout=82)
+        future = self.pool.submit(request, self.port, self.token, 'POST', f'/work/{name}', timeout=82)
         self.jobs.append(directory)
 
         def observe_entry():
@@ -210,7 +219,7 @@ class Application:
         directory = self.root / name
         directory.mkdir(mode=0o700)
         self.jobs.append(directory)
-        status, _ = request(self.port, 'POST', f'/work/{name}?immediate=true')
+        status, _ = request(self.port, self.token, 'POST', f'/work/{name}?immediate=true')
         require(status == 429 and not (directory / 'entered.json').exists(), 'A second local worker entered')
 
     def finish_work(self, work) -> dict:
@@ -233,12 +242,15 @@ class Application:
         require(set(survivor) == {'worker', 'tracker'} and
                 all(role['parent'] == os.getpid() for role in survivor.values()), 'App children failed to survive and reparent')
         challenge = secrets.token_hex(16)
-        (directory / 'challenge').write_text(challenge)
+        publish(directory / 'challenge.json', {'nonce': challenge})
         answer = wait_for(lambda: read_json(directory / 'answered.json')
                           if (directory / 'answered.json').exists() else None)
         require(answer == {'pid': survivor['worker']['pid'], 'parent': os.getpid(), 'nonce': challenge},
                 'The identical live worker did not answer after loss of its parent')
-        return {'survivors': survivor, 'challenge': answer, 'observed_ns': time.monotonic_ns()}
+        require(self.processes() == survivor, 'Orphan identities changed while answering the challenge')
+        self.orphan_observed_ns = time.monotonic_ns()
+        return {'survivors': survivor, 'challenge': {key: answer[key] for key in ('pid', 'parent')},
+                'observed_ns': self.orphan_observed_ns}
 
     def retire(self, *, abrupt_work=None) -> dict:
         if abrupt_work is None:
@@ -247,6 +259,11 @@ class Application:
                     'Graceful Uvicorn shutdown did not confirm Guard closure')
         else:
             directory, _future, _entered = abrupt_work
+            survivors = self.processes()
+            require(self.orphan_observed_ns is not None and set(survivors) == {'worker', 'tracker'}
+                    and all(item['parent'] == os.getpid() for item in survivors.values()),
+                    'The challenged worker and tracker must both survive until the retirement barrier')
+            release_ns = time.monotonic_ns()
             (directory / 'release').touch()
 
         def empty():
@@ -268,10 +285,17 @@ class Application:
         if abrupt_work is not None:
             finished = read_json(directory / 'finished.json')
             require(reaps == {'worker': 0, 'tracker': 0} and finished['pid'] == self.roles['worker'].pid
-                    and finished['parent'] == os.getpid() and finished['finished_ns'] > _entered['entered_ns'],
+                    and finished['parent'] == os.getpid()
+                    and _entered['entered_ns'] < self.orphan_observed_ns <= release_ns < finished['finished_ns'],
                     'The held worker or its resource tracker did not retire positively')
             proof['finished'] = finished
         return proof
+
+    def confirm_retired(self, known_children: dict[int, int]) -> None:
+        require(set(self.roles) == {'parent', 'worker', 'tracker'} and not self.processes(),
+                'A known generation process still lives or was never witnessed')
+        require_retired_session(self.proc.pid, known_children)
+        self.group.retire(self.proc)
 
     def cleanup(self) -> None:
         try:
@@ -412,22 +436,25 @@ def stale_fence(deployment, index, generation):
     deployment.remote('fence', slot=slot, generation=generation, expected_error='STALE')
 
 
-def recover(deployment, index, charged, retirement, event):
+def recover(deployment, index, charged, retirement, event, confirm_retired):
     slot = LABELS[index][0]
     domain = deployment.config_info['domain_id']
     old = {'slot_id': slot, 'generation': 1, 'charged': charged}
-    proof = {'domain_id': domain, **old, 'retirement': retirement}
+    proof = {'domain_id': domain, **old, **EVIDENCE_SCOPE, 'retirement': retirement}
     digest = hashlib.sha256(write_new(deployment.parent / f'{slot}-retirement.json', proof)).hexdigest()
-    recovery = {**old, 'evidence_ref': f'fixture-cgroup:{digest}'}
+    recovery = {**old, 'evidence_ref': f'trusted-synthetic:{digest}'}
     request_file = f'{slot}-recover.json'
     wrong_file = f'{slot}-wrong.json'
-    write_new(deployment.root / 'operator' / request_file, recovery)
     write_new(deployment.root / 'operator' / wrong_file, {**recovery, 'charged': []})
+    confirm_retired()
     refusal = deployment.remote('recover', request=wrong_file, expected_error='CONFLICT')
     event('inexact-recovery-refused', slot=slot, error=refusal)
+    confirm_retired()
+    write_new(deployment.root / 'operator' / request_file, recovery)
     receipt = deployment.remote('recover', request=request_file)
     require((receipt['slot_id'], receipt['generation'], receipt['status'], receipt['settled_count'])
             == (slot, 1, 'CLOSED', len(charged)), 'Incorrect exact recovery receipt')
+    confirm_retired()
     require(deployment.remote('recover', request=request_file) == receipt, 'Exact recovery replay differed')
     return request_file, recovery, receipt
 
@@ -445,7 +472,7 @@ def confirm_audits(final: dict, recovered: dict):
     require(final['audits'] == expected, 'Durable operator reconciliation audit differed')
 
 
-def trial(deployment, groups, memory, victims, seen, event, barrier):
+def trial(deployment, groups, memory, victims, seen, event, barrier, *, launcher=None):
     with ExitStack() as cleanup:
         pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=4))
         cleanup.callback(deployment.cleanup)
@@ -468,7 +495,7 @@ def trial(deployment, groups, memory, victims, seen, event, barrier):
             require(slot['status'] == previous and slot['generation'] == generation - 1,
                     'Ledger has not confirmed retirement of the previous incarnation')
             app = Application(groups[index], deployment.parent / f'{label}-{generation}',
-                              deployment.root / folder / 'shared.json', memory[index], pool, seen)
+                              deployment.root / folder / 'shared.json', memory[index], pool, seen, launcher=launcher)
             cleanup.callback(app.cleanup)
             next_slot, _ = deployment.observe_slot(index)
             registration = app.ready['registration']
@@ -561,11 +588,22 @@ def trial(deployment, groups, memory, victims, seen, event, barrier):
         recovered = {}
         for index in victims:
             app = apps[index]
+
+            def confirm_retired():
+                coordinator = deployment.native_server
+                require(coordinator.poll() is None, 'Coordinator quit before the retirement check')
+                known_children = {coordinator.pid: stat(coordinator.pid).start}
+                for other in apps:
+                    if other is not app:
+                        known_children.update({item['pid']: item['start_ticks'] for item in other.processes().values()})
+                app.confirm_retired(known_children)
+
             retirement = app.retire(abrupt_work=work[index])
-            event('proved-retired', slot=LABELS[index][0], **retirement)
+            confirm_retired()
+            event('synthetic-retirement', slot=LABELS[index][0], **EVIDENCE_SCOPE, **retirement)
             before_recover = ledger('still-charged-after-proof')
             expect_row(before_recover, index, 1, 'FENCED', 'GRANTED', 1, uncertain=1)
-            recovered[index] = recover(deployment, index, charged[index], retirement, event)
+            recovered[index] = recover(deployment, index, charged[index], retirement, event, confirm_retired)
             _, recovery_request, receipt = recovered[index]
             event('recovery-receipt', slot=LABELS[index][0], request=recovery_request, receipt=receipt)
             closed = ledger('admin-closed')
@@ -623,6 +661,8 @@ def arguments():
                         help='Optional fixture JSON containing weighted_policy, weight and pressure')
     parser.add_argument('--gate-directory', type=Path,
                         help='Optional private directory for an external pressure driver to release trial barriers')
+    parser.add_argument('--app-launcher', type=Path,
+                        help='Optional operator executable that execs the supplied Python application command')
     parser.add_argument('--report', required=True, type=Path, help='New private JSONL evidence file')
     parser.add_argument('--trials', type=int, choices=range(10, 31), default=10)
     parser.add_argument('--machine', choices=('x86_64', 'arm64'), default='x86_64',
@@ -660,6 +700,10 @@ def main():
     require(type(policy) is dict and set(policy) <= {'weighted_policy', 'weight', 'pressure'},
             'Unexpected native fixture policy field')
     validate_groups(args, policy)
+    launcher = args.app_launcher
+    if launcher is not None:
+        require(launcher.is_absolute() and launcher.is_file() and os.access(launcher, os.X_OK),
+                'Use an absolute path to an executable app launcher')
     control = args.gate_directory
     if control is not None:
         info = control.stat(follow_symlinks=False)
@@ -679,7 +723,8 @@ def main():
         coordinator_group = stack.enter_context(Group(args.coordinator_cgroup)) if args.coordinator_cgroup else None
         report = stack.enter_context(args.report.open('x'))
         evidence_line(report, {
-            'event': 'fixture', 'machine': args.machine, 'exploratory_architecture': args.machine != 'x86_64',
+            'event': 'fixture', **EVIDENCE_SCOPE, 'machine': args.machine,
+            'exploratory_architecture': args.machine != 'x86_64', 'custom_app_launcher': launcher is not None,
             'kernel': platform.release(), 'python': sys.version, 'uid': os.geteuid(),
             'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
             'dependencies': {name: version(name) for name in ('pycompute-guard', 'fastapi', 'uvicorn', 'httpx')},
@@ -704,11 +749,12 @@ def main():
             with fixture_parent() as parent:
                 try:
                     trial(ChurnDeployment(parent, coordinator_group, policy), groups, memory,
-                          victims, seen, event, barrier)
+                          victims, seen, event, barrier, launcher=launcher)
                 finally:
                     require(reaped_children(5), 'The supervisor still owns unreaped fixture children')
-            event('pass', unique_process_starts=len(seen))
-    print(f'{args.trials} native worker churn trials passed on {args.machine}.', flush=True)
+            event('synthetic-pass', **EVIDENCE_SCOPE, unique_process_starts=len(seen))
+    print(f'{args.trials} trusted synthetic worker churn trials passed on {args.machine}. '
+          'Native D-05 qualification requires independent containment evidence.', flush=True)
 
 
 if __name__ == '__main__':

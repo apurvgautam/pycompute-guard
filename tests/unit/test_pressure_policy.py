@@ -23,13 +23,13 @@ def _verified(*, minimum: int = 1, hard_cap: int = 3) -> PressureController:
 
 def _sample(
     controller: PressureController, second: int, current: int = 70, *, maximum: int = 100,
-    observed_ns: int | None = None, now_ns: int | None = None,
+    observed_ns: int | None = None, now_ns: int | None = None, started_ns: int | None = None,
 ) -> int | None:
     scheduled_ns = second * NS
     captured = scheduled_ns if observed_ns is None else observed_ns
     applied = captured if now_ns is None else now_ns
     return controller.observe(
-        PressureSample(scheduled_ns, captured, current, maximum), now_ns=applied,
+        PressureSample(scheduled_ns, captured, current, maximum, started_ns), now_ns=applied,
     ).effective_limit
 
 
@@ -78,7 +78,7 @@ def test_verification_and_measurement_from_the_same_capture_start_a_fresh_run() 
     controller = PressureController(minimum=1, hard_cap=2)
     captured = NS + 100
     assert controller.observe(PressureEnvelopeVerified(captured), now_ns=captured) == PressureAdmission(1)
-    assert _sample(controller, 1, observed_ns=captured) == 1
+    assert _sample(controller, 1, observed_ns=captured, started_ns=NS) == 1
     for i in range(2, 5):
         assert _sample(controller, i) == 1
     assert _sample(controller, 5) == 2
@@ -245,3 +245,42 @@ def test_shrink_and_owner_restart_leave_existing_occupancy_with_the_caller() -> 
     assert reopened.admission.suspended
     assert reopened.observe(PressureEnvelopeVerified(16 * NS), now_ns=16 * NS) == PressureAdmission(1)
     assert charges == ("running", "uncertain")
+
+
+def test_boundary_bursts_cannot_increase_admission() -> None:
+    controller = _verified()
+    for slot, observed in enumerate((2 * NS - 1, 2 * NS, 4 * NS - 1, 4 * NS, 5 * NS), 1):
+        assert _sample(controller, slot, observed_ns=observed) == 1
+    for slot in range(6, 9):
+        assert _sample(controller, slot) == 1
+    assert _sample(controller, 9) == 2
+
+
+def test_captures_spaced_a_second_apart_tolerate_read_and_owner_jitter() -> None:
+    controller = _verified()
+    # The valid starts are a second apart. One owner observation crosses the
+    # nominal slot boundary, even though its neighbor is delivered on time.
+    for slot in range(1, 6):
+        start = slot * NS + 900_000_000
+        observed = start + (50_000_000 if slot % 2 else 20_000_000)
+        delivered = observed + (75_000_000 if slot % 2 else 15_000_000)
+        assert _sample(controller, slot, started_ns=start, observed_ns=observed,
+                       now_ns=delivered) == (2 if slot == 5 else 1)
+
+
+def test_close_capture_starts_break_a_run_even_with_regular_owner_delivery() -> None:
+    controller = _verified()
+    for slot in range(1, 6):
+        started = slot * NS + (NS - 1 if slot == 1 else 0)
+        assert _sample(controller, slot, started_ns=started, observed_ns=(slot + 1) * NS - 1,
+                       now_ns=(slot + 1) * NS) == 1
+
+
+def test_progressively_replayed_backlog_does_not_count_as_live_delivery() -> None:
+    controller = _verified()
+    for slot in range(1, 6):
+        delivered = 3 * NS + (slot - 1) * 600_000_000
+        assert _sample(controller, slot, now_ns=delivered) == 1
+    for slot in range(6, 9):
+        assert _sample(controller, slot) == 1
+    assert _sample(controller, 9) == 2

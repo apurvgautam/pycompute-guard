@@ -28,7 +28,7 @@ from pycompute_guard._coordinator_files import (
     ProtectedFilePolicy, _components, _linux_flags, _open_parent,
 )
 from pycompute_guard._coordinator_trace import (
-    CoordinatorTrace, LaneTraceState, TransactionTrace,
+    CoordinatorTrace, LaneTraceState, TransactionTrace, WeightedTransactionTrace,
 )
 
 RAW = "coordinator-trace.jsonl"
@@ -74,7 +74,7 @@ def _event_row(event: TransactionTrace) -> dict[str, Any]:
     # Explicit allowlist rather than dumping a config, request, exception, or
     # evolving dataclass. Synthetic enrolled project/slot IDs are correlation
     # keys, not credentials. Samples remain in the owner's own clock domain.
-    return {
+    row = {
         "sequence": event.sequence, "operation": event.operation,
         "slot_id": event.slot_id, "generation": event.generation,
         "expected_generation": event.expected_generation, "lane": event.lane,
@@ -87,6 +87,16 @@ def _event_row(event: TransactionTrace) -> dict[str, Any]:
             for delta in event.changes
         ],
     }
+
+    if isinstance(event, WeightedTransactionTrace):
+        row["weighted_grants"] = [
+            {"project_id": grant.project_id, "slot_id": grant.slot_id,
+             "generation": grant.generation, "lane": grant.lane, "seq": grant.seq,
+             "decision_ns": grant.decision_ns, "queued_deadline_ns": grant.queued_deadline_ns,
+             "token_index": grant.token_index, "eligible_projects": list(grant.eligible_projects)}
+            for grant in event.grants
+        ]
+    return row
 
 
 def _run_service(config: str, policy: ProtectedFilePolicy, trace: CoordinatorTrace,
@@ -164,11 +174,13 @@ def _run_service(config: str, policy: ProtectedFilePolicy, trace: CoordinatorTra
     dropped: int | None = None
     written: int | None = None
     finalized = False
+    weighted = False
     # Both history and dropped counter are owner-written. Even on a
     # failed-but-joined service, do not claim a clean complete epoch.
     if joined and service_succeeded:
         try:
             events = trace.snapshot()
+            weighted = bool(events) and all(isinstance(e, WeightedTransactionTrace) for e in events)
             dropped = trace.dropped
             _write_jsonl(fd, RAW, (_event_row(event) for event in events))
             written = len(events)
@@ -181,7 +193,8 @@ def _run_service(config: str, policy: ProtectedFilePolicy, trace: CoordinatorTra
             issues.append("trace_write_failed")
     status = "complete" if finalized and not issues else "incomplete"
     metadata = {
-        "schema_version": 1, "capacity": capacity, "capacity_units": "event_plus_changed_lanes",
+        "schema_version": 2 if weighted else 1, "capacity": capacity,
+        "capacity_units": "event_plus_changed_lanes_and_grants" if weighted else "event_plus_changed_lanes",
         "clock": "coordinator monotonic_ns; no cross-host subtraction",
         "service_joined": joined, "service_succeeded": joined and service_succeeded,
         "ready_observed": ready_observed, "stop_requested": stop_requested,

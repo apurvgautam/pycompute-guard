@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from benchmarks.shared_weighted_report import summarize_weighted
 from pycompute_guard._coordinator_protocol import ErrorCode, Operation
 from pycompute_guard._coordinator_trace import LaneTraceState, TraceOutcome, TransactionTrace
 from pycompute_guard._shared_trace import _SharedClientEvent
@@ -727,7 +728,8 @@ def _client(batch: ClientTraceBatch, index: int, issues: list[str],
 
 
 def summarize_shared_traces(clients: Sequence[ClientTraceBatch],
-                            coordinator: CoordinatorTraceBatch) -> dict[str, Any]:
+                            coordinator: CoordinatorTraceBatch, *,
+                            weights: Mapping[str, int] | None = None) -> dict[str, Any]:
     """Return JSON-compatible accounting and nearest-rank p50/p95/p99 in ms.
 
     This validates bounded trace evidence, not full C11 acceptance or runtime
@@ -754,6 +756,12 @@ def summarize_shared_traces(clients: Sequence[ClientTraceBatch],
         issues.append("coordinator:unmatched_committed_acquire")
     if {identity for identity, _ in terminal} - identities:
         issues.append("coordinator:unmatched_committed_terminal")
+    weighted: dict[str, Any] | None = None
+    if not issues and weights is not None:
+        try:
+            weighted = summarize_weighted(coordinator.events, weights)
+        except ValueError:
+            issues.append("coordinator:invalid_weighted_grant_order")
     if issues:
         for record in attempts:
             record["intervals_ms"] = dict.fromkeys(record["intervals_ms"])
@@ -769,6 +777,7 @@ def summarize_shared_traces(clients: Sequence[ClientTraceBatch],
             record["confirmed_grant_application"] = record["grant_application_observed"]
     return {
         "valid": valid, "invalid_reasons": issues,
+        **({"weighted_fairness": weighted} if weights is not None else {}),
         "window": "entire finalized supplied epochs; no measurement-phase filtering",
         "expected_request_correlation_complete": valid and bool(clients) and all(
             b.expected_request_ids is not None for b in clients),

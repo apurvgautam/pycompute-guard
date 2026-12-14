@@ -16,7 +16,9 @@ from benchmarks import guard_trace, inputs, shared_coordinator, shared_load, sha
 from benchmarks.run import (BACKEND_EVENTS, CLOCK_TOLERANCE, OUTCOMES, ROUTE_EVENTS,
                             distribution, nonnegative_number, plausible_workload_cpu, valid_event)
 from benchmarks.shared_trace_report import ClientTraceBatch, CoordinatorTraceBatch, summarize_shared_traces
-from pycompute_guard._coordinator_trace import LaneTraceChange, LaneTraceState, TraceOutcome, TransactionTrace
+from pycompute_guard._coordinator_trace import (
+    GrantTrace, LaneTraceChange, LaneTraceState, TraceOutcome, TransactionTrace, WeightedTransactionTrace,
+)
 from pycompute_guard._shared_trace import _SharedClientEvent
 
 PROJECTS = shared_matrix.PROJECTS
@@ -361,14 +363,21 @@ def _shared_batch(directory: Path, expected: list[int]) -> ClientTraceBatch:
 
 def _coordinator_batch(directory: Path) -> CoordinatorTraceBatch:
     meta = inputs.read_json(directory / shared_coordinator.METADATA)
-    _require(_eq(meta["schema_version"], 1) and meta["status"] == "complete" and meta["issues"] == []
+    schema = meta["schema_version"]
+    _require(type(schema) is int and schema in (1, 2) and meta["status"] == "complete" and meta["issues"] == []
              and meta["reference_claim"] is False and all(meta[k] is True for k in (
                  "service_joined", "service_succeeded", "ready_observed", "stop_requested")), "coordinator_metadata")
     events = []
     for row in _rows(directory / shared_coordinator.RAW):
         changes = tuple(LaneTraceChange(**{**delta, "before": LaneTraceState(**delta["before"]),
                                           "after": LaneTraceState(**delta["after"])}) for delta in row["changes"])
-        events.append(TransactionTrace(**{**row, "outcome": TraceOutcome(row["outcome"]), "changes": changes}))
+        fields = {**row, "outcome": TraceOutcome(row["outcome"]), "changes": changes}
+        if schema == 2:
+            grants = tuple(GrantTrace(**{**grant, "eligible_projects": tuple(grant["eligible_projects"])})
+                           for grant in fields.pop("weighted_grants"))
+            events.append(WeightedTransactionTrace(**fields, grants=grants))
+        else:
+            events.append(TransactionTrace(**fields))
     return CoordinatorTraceBatch(events, meta["dropped"], meta["collection_finalized"], meta["written_events"])
 
 

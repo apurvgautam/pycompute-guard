@@ -302,7 +302,7 @@ jobs:
               result=$?
               stage="$(tail -n 1 "$evidence/stages.txt" 2>/dev/null)" || stage=unknown
               case "$stage" in
-                preflight|build|provision|bootstrap|coordinator|backend|clients|evidence|cleanup) ;;
+                preflight|build|provision|bootstrap|coordinator|backend|clients|address-change|evidence|cleanup) ;;
                 *) stage=unknown ;;
               esac
               printf 'Mixed protected embedded DNS witness failed on HTTPX %s at %s.\n' "$httpx_version" "$stage"

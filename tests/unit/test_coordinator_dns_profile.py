@@ -36,7 +36,8 @@ def _manifest():
     {"project_id": "other"}, {"slot_id": "other"}, {"schema_version": True},
     {"domain_id": "b" * 32}, {"hostname": "other.example"},
     {"bridge_gateway": "172.21.0.1"}, {"bridge_subnet": "127.0.0.0/8"},
-    {"bridge_subnet": "172.20.0.1/16"}, {"unchecked": True},
+    {"bridge_subnet": "172.20.0.1/16"}, {"bridge_subnet": "172.20.0.0/255.255.0.0"},
+    {"unchecked": True},
 ])
 def test_profile_rejects_nonmatching_enrollment_or_invalid_bridge(change):
     with pytest.raises(ConfigurationError):

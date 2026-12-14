@@ -151,7 +151,8 @@ def _parse(data: bytes, config: SharedConfig) -> _DnsProfile:
             raise _unsupported()
         subnet = ipaddress.IPv4Network(document["bridge_subnet"])
         gateway = ipaddress.IPv4Address(document["bridge_gateway"])
-        if (not any(subnet.subnet_of(private) for private in _PRIVATE_RANGES)
+        if (document["bridge_subnet"] != subnet.with_prefixlen
+                or not any(subnet.subnet_of(private) for private in _PRIVATE_RANGES)
                 or gateway not in subnet or gateway in (subnet.network_address, subnet.broadcast_address)):
             raise _unsupported()
         return _DnsProfile(hostname, subnet, gateway)
@@ -168,7 +169,6 @@ def claim_dns_profile(config: SharedConfig) -> tuple[_DnsProfile, int]:
         raise _unsupported()
     _check_platform()
     import fcntl
-    from ._coordinator_files import _hold_protected_file
 
     uid = os.geteuid()
     lock: int | None = None

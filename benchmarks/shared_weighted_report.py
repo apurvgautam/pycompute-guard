@@ -22,9 +22,9 @@ def _ordered_grants(events: Sequence[TransactionTrace], weights: Mapping[str, in
     next_token: int | None = None
     queued: dict[tuple[str, int], str] = {}
     grants: list[GrantTrace] = []
-    for event in events:
-        if event.operation == "STARTUP":
-            next_token = None
+    for index, event in enumerate(events):
+        if event.operation == "STARTUP" and index != 0:
+            raise ValueError("Unexpected restart in a single-owner trace")
         if not isinstance(event, WeightedTransactionTrace):
             raise ValueError("Missing weighted transaction trace")
         if event.outcome != TraceOutcome.COMMITTED:

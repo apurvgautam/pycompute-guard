@@ -88,6 +88,13 @@ def test_rejects_skipped_weighted_turn() -> None:
         summarize_weighted(with_waiting_projects([first, second]), WEIGHTS)
 
 
+def test_rejects_restart_inside_an_owner_epoch() -> None:
+    first, second = event(0), event(2)
+    inserted = replace(event(1), operation="STARTUP", changes=(), grants=())
+    with pytest.raises(ValueError, match="Unexpected restart"):
+        summarize_weighted(with_waiting_projects([first, inserted, second]), WEIGHTS)
+
+
 def test_weighted_trace_round_trip(tmp_path: Path) -> None:
     meta = {
         "schema_version": 2, "status": "complete", "issues": [], "reference_claim": False,

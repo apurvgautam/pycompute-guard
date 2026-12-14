@@ -21,12 +21,12 @@ During work, update the status and add an evidence or finding reference to the r
 | Field | Value |
 | --- | --- |
 | Current phase | Phase 3 implementation. D-05 approved L-260. |
-| Active slices | P3-01 coordinator scheduling and P3-02 local byte admission. Baseline main 002ce2f2cedfdcdbd1296a15973455e8ebe0152b and release source 6f4ba971fece22add7dad3b8375f3a4d523e3403. |
+| Active slices | P3-03 adaptive owner checks, P3-04 native process fixture and P3-05 weighted benchmark preparation. P3-01 and P3-02 local implementation reviews passed L-262/L-263. |
 | Latest verified commit | 6f4ba971fece22add7dad3b8375f3a4d523e3403, exact v0.2.0 source and artifacts L-247. |
 | GitHub push status | Phase 2 pushed to main. Release tag v0.2.0 points to the verified source on phase2-evidence/v020. Hosted CI L-252 12/12, exact deployment and privileged evidence L-250/L-255 4/4 each, correctness repetitions L-251 2/2. |
 | Baseline | c6f33c9 |
 | Latest release | [v0.2.0 on GitHub](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0). Public wheel and source archive matched the L-247 hashes, L-257. |
-| Next gate | Independent P3-01 and P3-02 verification before P3-03 integration. |
+| Next gate | Independent adaptive owner and process fixture verification, then native x86-64 evidence. |
 
 ## Phase 0 — Research and technical design
 
@@ -72,9 +72,9 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 
 | ID | Required work and evidence | Status | Evidence |
 | --- | --- | --- | --- |
-| P3-01 | D-05 decision recorded. Verify weighted fairness, priorities, minimum reservations, idle borrowing, and starvation bounds | IN_PROGRESS | D-05 approved L-260. Coordinator policy, config, format, trace and tests assigned to p3_01_weighted on an isolated worktree. |
+| P3-01 | D-05 decision recorded. Verify weighted fairness, priorities, minimum reservations, idle borrowing, and starvation bounds | COMPLETE | Independent coordinator correctness and bidirectional v0.2.0 legacy format PASS L-263. Native and Compose weighted reference trials remain P3-05. |
 | P3-02 | Memory estimates and pressure input. Verify missing or invalid estimates, constrained containers, and external pressure | IN_REVIEW | Local implementation and independent lifecycle verification passed L-262. Native x86-64 live evidence is pending. |
-| P3-03 | Adaptive admission. Verify hysteresis, stabilization windows, cooldown, step bounds, sustained pressure, noisy samples, and limit reduction below occupancy | PENDING | Independent review of prepared controller and read-only cgroup probe at 933534f764a1b52db9b935968510287b37f12dcc. Owner integration and acceptance follow the P3-01/P3-02 reviews. |
+| P3-03 | Adaptive admission. Verify hysteresis, stabilization windows, cooldown, step bounds, sustained pressure, noisy samples, and limit reduction below occupancy | IN_PROGRESS | Foundational review and repair L-264. Local adaptive owner integration and deterministic ledger tests prepared; independent final verification pending. |
 | P3-04 | Multi-worker support and worker recovery. Verify summed budgets and unique identities during process churn and concurrent failures | PENDING | Independent preparation of the native supervisor and witness fixtures by p3_04_churn_fixture. Combined runtime and live acceptance remain pending. |
 | P3-05 | Updated load benchmarks, support claims, operator docs, and release artifacts | PENDING | — |
 | P3-G | Independent verification passes fairness, pressure, recovery, and multi-worker gates. D-08 recorded before publication | PENDING | — |
@@ -381,6 +381,8 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-260 | 2026-12-14 D-05 approval and implementation start | Exact L-259 design and plan | User and Main | Independent D-05 design reviews L-258/L-259 | User replied “Approve D-05.” The approval covers the weighted grant, estimated memory, adaptive admission and multi-process design, new live verification profiles and the stated v0.3.0 reference deferrals. D-08 remains a separate decision. Start P3-01 and P3-02 from the same recorded baseline with disjoint edits and fresh reviewers. |
 | L-261 | 2026-12-14 initial P3-01–03 development | main 37615f32ad59d904f0a73093015942236880ffed, P3-02 candidate 76084615d24b1c1c6c6261b1cfca6654da82c540, pressure foundation 933534f764a1b52db9b935968510287b37f12dcc | p3_01_weighted, p3_02_memory, p3_03_pressure_core and Main | p3_02_memory_verify and p3_03_foundation_verify | Baseline full macOS suite passed with 2,000 passed, 102 skipped and 66 subtests. P3-02 implementer reports 1,392 passed on macOS and 31 in constrained ARM64 Linux smoke, including a real shared service. Independent review in progress. Initial pressure review identified accounting source binding and affirmative scope-loss issues. Preserve the original candidate for review and verify the repair separately. |
 | L-262 | 2026-12-14 independent estimated-memory verification | 76084615d24b1c1c6c6261b1cfca6654da82c540 | p3_02_memory (gpt-6.2-sol, high) | p3_02_memory_verify (gpt-6.2-sol, high) | PASS implementation. Independent macOS unit 1,335 passed, 70 skipped, 90 subtests. Spawn/startup/FastAPI 60 passed, strict mypy PASS. Non-root ARM64 Linux Docker smoke 10 passed and two real shared worker-loss cases retained mixed reservations of 12 bytes pending proof, then released each on proven retirement and settlement. Withheld proof retained all 12 bytes. Healthy peer settled independently. Observed memory ceiling 536,870,912 bytes matched cgroup v2. Integrate for follow-on work. Native x86-64 live acceptance remains open. |
+| L-263 | 2026-12-14 independent weighted coordinator review | f3275cdea7368fe0e8a8ff3a5f41662419a37308 | p3_01_weighted (gpt-6.2-sol, high) | p3_01_weighted_verify (gpt-6.2-sol, high) | PASS. Independent macOS 313 focused passes, eight Linux-only skips, strict mypy. ARM64 Linux real-TLS service 8/8. Independent SQLite witness confirmed 126 ordered grants at 18:36:72, normalized Jain 1.0 and all 107 sliding 20-opportunity windows. Verified caps, FIFO, direct borrowing, rollback, confirmed and uncertain commits, reopen, trace loss and actual v0.2.0 charged-ledger round-trip with the exact v1 format/digest/seal. Model-backed claims and ARM64 smoke do not close the x86-64 P3-05 benchmark. |
+| L-264 | 2026-12-14 adaptive foundation review and repair | Initial 933534f764a1b52db9b935968510287b37f12dcc, repair 38e8ad3642c7c547a0e2762c7d494451483f4c49 | Main, p3_03_pressure_core, p3_03_foundation_fix | p3_03_foundation_verify (gpt-6.2-sol, high) | Initial ISSUE. Independently reproduced wrong-source accounting reads, mid-read scope loss, bunched observations and shutdown uncertainty. Repair adds scoped cgroup descriptor reads, mount binding checks, affirmative loss handling, separated sample start and delivery cadence, and monitor cleanup reporting. Implementer focused suite and real external allocation in the local Linux container passed; combined owner candidate and fresh reviews pending. |
 
 ## Parallel work and Git history
 

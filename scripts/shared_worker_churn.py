@@ -691,7 +691,7 @@ def main():
     require(sys.platform == 'linux' and os.geteuid() != 0 and hasattr(os, 'pidfd_open') and
             hasattr(signal, 'pidfd_send_signal'), 'Native unprivileged Linux with pidfds is required')
     require(sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 12)
-            and not sysconfig.get_config_var('Py_GIL_DISABLE')
+            and not sysconfig.get_config_var('Py_GIL_DISABLED')
             and architecture(platform.machine()) == args.machine, 'Unexpected Python, GIL or machine profile')
     os.umask(0o077)
     mounted_v2_root()

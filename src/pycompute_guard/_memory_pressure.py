@@ -12,8 +12,10 @@ from threading import Event, Lock, Thread
 from time import monotonic_ns
 from typing import Literal
 
+from ._coordinator_files import _required_open_flag
 from ._linux_resources import Device, _decode, _device_id, _parse_members, _path
 from ._platform import _read, _unsigned
+from .errors import ConfigurationError
 
 _MOUNT = Path("/sys/fs/cgroup")
 _THREAD = Path("/proc/thread-self")
@@ -109,7 +111,8 @@ def _checked_read(directory: int, name: str, device: int) -> tuple[str, Identity
     if not S_ISREG(before.st_mode) or before.st_dev != device:
         raise _ScopeLost
     try:
-        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        flags = os.O_RDONLY | _required_open_flag("O_NOFOLLOW") | _required_open_flag("O_NONBLOCK")
+        descriptor = os.open(name, flags, dir_fd=directory)
     except OSError as exc:
         if exc.errno == ELOOP:
             raise _ScopeLost from exc
@@ -216,7 +219,8 @@ class CgroupMemoryProbe:
                 name = _MOUNT if parent is None else group.name
                 identity = self._directory_identity(name, parent, device)
                 try:
-                    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    flags = os.O_RDONLY | _required_open_flag("O_DIRECTORY") | _required_open_flag("O_NOFOLLOW")
+                    descriptor = os.open(name, flags, dir_fd=parent)
                 except (FileNotFoundError, NotADirectoryError) as exc:
                     raise _ScopeLost from exc
                 stack.callback(os.close, descriptor)
@@ -251,7 +255,7 @@ class CgroupMemoryProbe:
                 return _UNKNOWN
             try:
                 snapshot = self._read_directories(sorted(groups), mounts[0].device)
-            except OSError:
+            except (OSError, ConfigurationError):
                 snapshot = None
 
             ending_member = self._membership()

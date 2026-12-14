@@ -41,6 +41,8 @@ class Hierarchy:
 
 @pytest.fixture
 def hierarchy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hierarchy:
+    if os.open not in os.supports_dir_fd:
+        pytest.skip("requires descriptor-relative POSIX opens")
     mount, proc = tmp_path / "mount", tmp_path / "proc"
     monkeypatch.setattr(pressure, "_MOUNT", mount)
     monkeypatch.setattr(pressure, "_THREAD", proc)
@@ -130,6 +132,15 @@ def test_malformed_membership_is_unknown(hierarchy: Hierarchy) -> None:
     witness = probe()
     assert witness.read().status == "known"
     (hierarchy.proc / "cgroup").write_text("0::/service/envelope/coordinator\n0::/other\n")
+    assert witness.read().status == "unknown"
+
+
+def test_missing_nofollow_flag_leaves_scope_unverified(
+    hierarchy: Hierarchy, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    witness = probe()
+    assert witness.read().status == "known"
+    monkeypatch.delattr(os, "O_NOFOLLOW")
     assert witness.read().status == "unknown"
 
 

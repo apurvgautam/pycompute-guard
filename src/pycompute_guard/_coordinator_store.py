@@ -40,6 +40,7 @@ _LOCK = "owner.lock"
 _DB = "ledger.db"
 _JOURNAL = _DB + "-journal"
 _SEAL = b"pycompute-guard coordinator state v1\n"
+_WEIGHTED_SEAL = b"pycompute-guard coordinator state v2\n"
 _MAX_DB = PAGE_SIZE * MAX_PAGES
 _MAX_JOURNAL = 128 * 1024 * 1024
 _MIN_VOLUME = 256 * 1024 * 1024
@@ -212,9 +213,9 @@ def _allocated(info: os.stat_result) -> int:
     return min(info.st_size, blocks * 512)
 
 
-def _read_seal(fd: int) -> bytes:
+def _check_seal(fd: int, seal: bytes) -> None:
     pread = cast(Callable[[int, int, int], bytes], getattr(os, "pread"))
-    return pread(fd, len(_SEAL) + 1, 0)
+    _require(pread(fd, len(seal) + 1, 0) == seal)
 
 
 def _headroom(directory: int, db_size: int, journal_size: int) -> None:
@@ -235,11 +236,13 @@ def _check_storage(config: CoordinatorConfig, policy: ProtectedFilePolicy,
                    directory: int, lock: int, db: int, *, initializing: bool = False) -> None:
     _check_path(config, directory, policy)
     _names(directory, {_LOCK, _DB, _JOURNAL})
-    lock_info = _check_file(directory, _LOCK, lock, policy, len(_SEAL))
+    seal = _WEIGHTED_SEAL if config.weighted_policy else _SEAL
+    lock_info = _check_file(directory, _LOCK, lock, policy, len(seal))
     if initializing:
         _require(lock_info.st_size == 0)
     else:
-        _require(lock_info.st_size == len(_SEAL) and _read_seal(lock) == _SEAL)
+        _require(lock_info.st_size == len(seal))
+        _check_seal(lock, seal)
     db_info = _check_file(directory, _DB, db, policy, _MAX_DB)
     _require(initializing or db_info.st_size > 0)
     journal_credit = 0
@@ -303,6 +306,7 @@ def _held_store(config: CoordinatorConfig, policy: ProtectedFilePolicy,
     _require(type(config) is CoordinatorConfig and type(policy) is ProtectedFilePolicy
              and policy.owner_uid == os.geteuid())
     resources = _Resources()
+    seal = _WEIGHTED_SEAL if config.weighted_policy else _SEAL
     _claim_process(resources)
     original_error: BaseException | None = None
     try:
@@ -317,9 +321,9 @@ def _held_store(config: CoordinatorConfig, policy: ProtectedFilePolicy,
                 _names(directory, set())
                 _headroom(directory, 0, 0)
             lock = _open_file(resources, directory, _LOCK, creating=initializing,
-                              policy=policy, cap=len(_SEAL))
+                              policy=policy, cap=len(seal))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            _check_file(directory, _LOCK, lock, policy, len(_SEAL))
+            _check_file(directory, _LOCK, lock, policy, len(seal))
             _check_path(config, directory, policy)
             if initializing:
                 _names(directory, {_LOCK})
@@ -327,7 +331,7 @@ def _held_store(config: CoordinatorConfig, policy: ProtectedFilePolicy,
                 os.fsync(lock)
                 os.fsync(directory)
             else:
-                _require(_read_seal(lock) == _SEAL)
+                _check_seal(lock, seal)
                 _names(directory, {_LOCK, _DB, _JOURNAL})
             db = _open_file(resources, directory, _DB, creating=initializing,
                             policy=policy, cap=_MAX_DB)
@@ -357,7 +361,7 @@ def _held_store(config: CoordinatorConfig, policy: ProtectedFilePolicy,
                 _require(os.fstat(db).st_size > 0)
                 os.fsync(db)
                 os.fsync(directory)
-                _require(os.pwrite(lock, _SEAL, 0) == len(_SEAL))
+                _require(os.pwrite(lock, seal, 0) == len(seal))
                 os.fsync(lock)
                 os.fsync(directory)
             else:

@@ -27,6 +27,7 @@ from pycompute_guard._coordinator_protocol import (
     ROUTES, ErrorCode, Operation, Result, WireError, build_request,
 )
 from pycompute_guard._coordinator_schema import bootstrap_ledger
+from pycompute_guard._coordinator_trace import CoordinatorTrace, WeightedTransactionTrace
 
 
 DOMAIN = "a" * 32
@@ -78,13 +79,14 @@ class Witness:
 
     def __init__(self, db: sqlite3.Connection, owner: CoordinatorOwner,
                  setup: CoordinatorConfig, local: tuple[Slot, ...],
-                 now: list[int]) -> None:
+                 now: list[int], cycle: str | None, trace: CoordinatorTrace | None) -> None:
         self.db, self.owner, self.setup, self.now = db, owner, setup, now
         self.projects = {p.id: p for p in setup.projects}
         self.slot_project = {s.id: p.id for p in setup.projects for s in p.slots}
         self.local = {s.id: s for s in local}
-        self.ring = sorted(self.projects)
-        self.cursor = self.ring[0]
+        self.ring = tuple(sorted(self.projects)) if cycle is None else tuple(cycle)
+        self.position = 0
+        self.trace = trace
         self.rows = {(s.id, n): Record() for s in local for n in range(1, s.lanes + 1)}
         self.pending: list[Key] = []  # exactly owner admission order, no SQL rank use
         self.claims: set[Key] = set()
@@ -121,7 +123,10 @@ class Witness:
             ), (key, expected, state)
             assert uncertain == 0
             assert (rank is not None) == (state == "QUEUED")
-        assert self.db.execute("SELECT project_cursor FROM domain").fetchone() == (self.cursor,)
+        if self.setup.weighted_policy:
+            assert self.db.execute("SELECT weighted_position FROM domain").fetchone() == (self.position,)
+        else:
+            assert self.db.execute("SELECT project_cursor FROM domain").fetchone() == (self.ring[self.position],)
 
         for name, cap, clause, bindings in [
             ("global", self.setup.global_limit, "", ()),
@@ -188,8 +193,12 @@ class Witness:
             self.pending.remove(key)
         self.rows[key] = replace(self.rows[key], state="GRANTED", deadline=None)
         p = self.slot_project[key[0]]
-        self.cursor = self.ring[(self.ring.index(p) + 1) % len(self.ring)]
+        self.position = (self.position + self.turn_distance(p) + 1) % len(self.ring)
         self.grants.append(key)
+
+    def turn_distance(self, project_id: str) -> int:
+        return min((i - self.position) % len(self.ring)
+                   for i, project in enumerate(self.ring) if project == project_id)
 
     def scheduling_event(self) -> None:
         for key in self.pending.copy():
@@ -204,8 +213,7 @@ class Witness:
                         if self.capacity(self.slot_project[k[0]])}
             if not eligible:
                 break
-            p = min(eligible, key=lambda p: (
-                self.ring.index(p) - self.ring.index(self.cursor)) % len(self.ring))
+            p = min(eligible, key=self.turn_distance)
             self.grant(next(k for k in self.pending if self.slot_project[k[0]] == p))
 
     def observe(self, key: Key, result: Result) -> None:
@@ -295,21 +303,36 @@ class Witness:
 
 
 @contextmanager
-def witness(path: Path, setup: CoordinatorConfig, *slots: Slot) -> Iterator[Witness]:
+def witness(
+    path: Path, setup: CoordinatorConfig, *slots: Slot, cycle: str | None = None,
+) -> Iterator[Witness]:
     now = [0]
+    trace = CoordinatorTrace(1024, clock_ns=lambda: now[0]) if cycle is not None else None
     with closing(sqlite3.connect(path, isolation_level=None)) as writer:
         bootstrap_ledger(writer, setup)
         owner = CoordinatorOwner(writer, setup, check_headroom=lambda: None,
-                                 clock_ns=lambda: now[0])
+                                 clock_ns=lambda: now[0], trace=trace)
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
                                      isolation_level=None)) as reader:
-            yield Witness(reader, owner, setup, slots, now)
+            yield Witness(reader, owner, setup, slots, now, cycle, trace)
 
 
-def test_c05_three_continuously_eligible_projects_fifo_120(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("weights", "cycle", "opportunities_expected"), [
+    (None, None, "bca" * 40),
+    ((1, 1, 1), "abc", "bca" * 40),
+    ((1, 2, 4), "cbcacbc", "cbccbca" * 18),
+])
+def test_three_continuously_eligible_projects_fifo(
+    tmp_path: Path, weights: tuple[int, int, int] | None, cycle: str | None,
+    opportunities_expected: str,
+) -> None:
     groups = {p: tuple(Slot(f"{p}{i}", 2, 2, 2) for i in (1, 2)) for p in "abc"}
     setup = config(1, 12, *(project(p, 1, 4, *slots) for p, slots in groups.items()))
-    with witness(tmp_path / "fairness.db", setup, *(s for g in groups.values() for s in g)) as w:
+    if weights is not None:
+        setup = replace(setup, weighted_policy=True, projects=tuple(
+            replace(p, weight=weight) for p, weight in zip(setup.projects, weights, strict=True)
+        ))
+    with witness(tmp_path / "fairness.db", setup, *(s for g in groups.values() for s in g), cycle=cycle) as w:
         holding: Key = ("a1", 2)
         assert w.acquire(holding, 0) == "GRANTED"
         # Deliberately cross lane/slot sort order; admission times are identical.
@@ -320,7 +343,7 @@ def test_c05_three_continuously_eligible_projects_fifo_120(tmp_path: Path) -> No
                     assert w.acquire(key, 30_000) == "QUEUED"
 
         opportunities: list[str] = []
-        for i in range(120):
+        for i in range(len(opportunities_expected)):
             before = len(w.grants)
             assert all(any(w.slot_project[k[0]] == p for k in w.pending) for p in "abc")
             previous = holding
@@ -337,24 +360,37 @@ def test_c05_three_continuously_eligible_projects_fifo_120(tmp_path: Path) -> No
             holding = (slot_id, lane)
             assert holding == w.grants[-1] == heads[p]
             opportunities.append(p)
+            if w.trace is not None:
+                event = w.trace.snapshot()[-1]
+                assert isinstance(event, WeightedTransactionTrace)
+                grant, = event.grants
+                assert (grant.slot_id, grant.lane, grant.project_id, grant.eligible_projects) == (
+                    slot_id, lane, p, ("a", "b", "c"),
+                )
             assert w.acquire(previous, 30_000) == "QUEUED"
-            counts = [opportunities.count(p) for p in "abc"]
-            assert max(counts) - min(counts) <= 1, i
+            assert p == opportunities_expected[i]
 
-        assert opportunities == list("bca") * 40
-        for p in "abc":
+        normalized = [opportunities.count(p) / weight for p, weight in zip("abc", weights or (1, 1, 1))]
+        jain = sum(normalized)**2 / (len(normalized) * sum(n**2 for n in normalized))
+        assert jain >= 0.95
+        for n in range(len(opportunities) - 19):
+            assert set(opportunities[n:n + 20]) == set("abc")
+        for p, weight in zip("abc", weights or (1, 1, 1)):
             indices = [n for n, chosen in enumerate(opportunities) if chosen == p]
-            assert len(indices) == 40
-            assert max(b - a for a, b in zip(indices, indices[1:])) <= 3
+            assert len(indices) == weight * (40 if weights != (1, 2, 4) else 18)
+            assert max(b - a for a, b in zip(indices, indices[1:])) <= len(cycle or "abc")
         w.drain()
 
 
-@pytest.mark.parametrize("seed", range(10))
-def test_c01_g6_backed_model_1000_offers_each(tmp_path: Path, seed: int) -> None:
+@pytest.mark.parametrize(("seed", "cycle"), [(seed, None) for seed in range(10)] + [(7, "aba")])
+def test_c01_g6_backed_model_1000_offers_each(tmp_path: Path, seed: int, cycle: str | None) -> None:
     a, b = Slot("a1", 3, 7, 2), Slot("b1", 5, 8, 3)
     setup = config(6, 3, project("a", 4, 2, a), project("b", 6, 3, b))
+    if cycle is not None:
+        setup = replace(setup, weighted_policy=True, projects=(replace(setup.projects[0], weight=2),
+                                                             setup.projects[1]))
     rng = random.Random(seed)
-    with witness(tmp_path / f"offers-{seed}.db", setup, a, b) as w:
+    with witness(tmp_path / f"offers-{seed}.db", setup, a, b, cycle=cycle) as w:
         # Local Q is not modeled; excess offers blocked by S/L never become
         # owner commands. No actual guard or local Q claim. First exercise
         # deterministic isolated idle use, then saturated mixed demand.
@@ -476,10 +512,15 @@ def test_zero_queue_independent_of_other_budgets(
         w.drain()
 
 
-def test_c05_arrival_boundary_expiry_cancel_and_settled_replay(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cycle", [None, "cbcacbc"])
+def test_c05_arrival_boundary_expiry_cancel_and_settled_replay(tmp_path: Path, cycle: str | None) -> None:
     a, b, c = Slot("a1", 4, 4, 4), Slot("b1", 3, 3, 3), Slot("c1", 3, 3, 3)
     setup = config(1, 8, *(project(p, 1, 4, s) for p, s in zip("abc", (a, b, c))))
-    with witness(tmp_path / "boundary.db", setup, a, b, c) as w:
+    if cycle is not None:
+        setup = replace(setup, weighted_policy=True, projects=tuple(
+            replace(p, weight=weight) for p, weight in zip(setup.projects, (1, 2, 4), strict=True)
+        ))
+    with witness(tmp_path / "boundary.db", setup, a, b, c, cycle=cycle) as w:
         # Empty ring: a later project can use otherwise idle capacity.
         w.tick(1)
         assert w.acquire(("b1", 1), 0) == "GRANTED"

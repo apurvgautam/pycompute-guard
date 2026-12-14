@@ -11,12 +11,17 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from fractions import Fraction
+from functools import cached_property
 from typing import cast
 
 from .errors import ConfigurationError
 
 CONFIG_MAX_BYTES = 256 * 1024
 STATE_CONTRACT_VERSION = 1
+WEIGHTED_STATE_CONTRACT_VERSION = 2
+MAX_TOTAL_WEIGHT = 20
+_MAX_CONFIG_INTEGER_DIGITS = 16
 _MAX_CONFIG_DEPTH = 5
 _MIXED_DNS_PORTS = (8743, 8744, 8745)
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}", re.ASCII)
@@ -167,11 +172,13 @@ class ProjectConfig:
     cap: int
     slots: tuple[SlotConfig, ...]
     queue_limit: int = 32
+    weight: int = 1
 
     def __post_init__(self) -> None:
         validate_id(self.id)
         _integer(self.cap, "Project cap", 1, 16384)
         _integer(self.queue_limit, "Project queue limit", 0, 1024)
+        _integer(self.weight, "Project weight", 1, 10**_MAX_CONFIG_INTEGER_DIGITS - 1)
         if (type(self.slots) is not tuple or not 1 <= len(self.slots) <= 16
                 or any(type(slot) is not SlotConfig for slot in self.slots)):
             raise ConfigurationError("Invalid enrollment slots")
@@ -245,6 +252,7 @@ class CoordinatorConfig:
     transport: TransportConfig
     global_queue_limit: int = 128
     dns_slot_id: str | None = None
+    weighted_policy: bool = False
 
     def __post_init__(self) -> None:
         _integer(self.schema_version, "Schema version", 1, 1)
@@ -259,6 +267,10 @@ class CoordinatorConfig:
             raise ConfigurationError("Invalid admin or transport configuration")
         if len({project.id for project in self.projects}) != len(self.projects):
             raise ConfigurationError("Duplicate project ID")
+        if type(self.weighted_policy) is not bool:
+            raise ConfigurationError("Invalid weighted policy setting")
+        if self.weighted_policy and sum(p.weight for p in self.projects) > MAX_TOTAL_WEIGHT:
+            raise ConfigurationError("Total project weight exceeds the weighted policy limit")
         slot_ids = {self.admin.id}
         paths = {self.admin.credential_file}
         for project in self.projects:
@@ -295,6 +307,17 @@ class CoordinatorConfig:
             if len(set(names)) != 1 or any(name is None or "." not in name for name in names):
                 raise ConfigurationError("Expected one qualified coordinator DNS hostname")
 
+    @cached_property
+    def weighted_cycle(self) -> tuple[str, ...] | None:
+        if not self.weighted_policy:
+            return None
+        tokens = sorted(
+            (Fraction(2 * index + 1, 2 * project.weight), project.id)
+            for project in self.projects
+            for index in range(project.weight)
+        )
+        return tuple(project_id for _, project_id in tokens)
+
 
 def require_public_dns_enrollment(config: CoordinatorConfig) -> None:
     if config.dns_slot_id is None and any(
@@ -307,7 +330,7 @@ def require_public_dns_enrollment(config: CoordinatorConfig) -> None:
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    if len(pairs) > 9:
+    if len(pairs) > 10:
         raise ConfigurationError("Configuration object has too many fields")
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -318,7 +341,7 @@ def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _json_int(value: str) -> int:
-    if len(value.removeprefix("-")) > 16:
+    if len(value.removeprefix("-")) > _MAX_CONFIG_INTEGER_DIGITS:
         raise ConfigurationError("Configuration integer exceeds the length limit")
     return int(value)
 
@@ -378,11 +401,12 @@ def _parse_slot(value: object) -> SlotConfig:
 
 
 def _parse_project(value: object, global_limit: int) -> ProjectConfig:
-    obj = _object(value, {"id", "slots"}, {"cap", "queue_limit"})
+    obj = _object(value, {"id", "slots"}, {"cap", "queue_limit", "weight"})
     return ProjectConfig(
         id=validate_id(obj["id"]),
         cap=_integer(obj.get("cap", global_limit), "Project cap", 1, global_limit),
         queue_limit=_integer(obj.get("queue_limit", 32), "Project queue limit", 0, 1024),
+        weight=_integer(obj.get("weight", 1), "Project weight", 1, 10**_MAX_CONFIG_INTEGER_DIGITS - 1),
         slots=tuple(_parse_slot(slot) for slot in _array(obj["slots"], 16)),
     )
 
@@ -430,9 +454,12 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
     obj = _object(
         decoded,
         {"schema_version", "domain_id", "state_dir", "global_limit", "projects", "admin", "transport"},
-        {"global_queue_limit", "dns_slot_id"},
+        {"global_queue_limit", "dns_slot_id", "weighted_policy"},
     )
     global_limit = _integer(obj["global_limit"], "Global limit", 1, 16384)
+    weighted_policy = obj.get("weighted_policy", False)
+    if type(weighted_policy) is not bool:
+        raise ConfigurationError("Invalid weighted policy setting")
     return CoordinatorConfig(
         schema_version=_integer(obj["schema_version"], "Schema version", 1, 1),
         domain_id=validate_domain_id(obj["domain_id"]),
@@ -443,6 +470,7 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
         admin=_parse_admin(obj["admin"]),
         transport=_parse_transport(obj["transport"]),
         dns_slot_id=None if obj.get("dns_slot_id") is None else validate_id(obj["dns_slot_id"]),
+        weighted_policy=weighted_policy,
     )
 
 
@@ -452,13 +480,16 @@ def semantic_digest(config: CoordinatorConfig) -> str:
         raise ConfigurationError("Invalid coordinator configuration")
     policy: dict[str, object] = {
         "schema_version": config.schema_version,
-        "state_contract_version": STATE_CONTRACT_VERSION,
+        "state_contract_version": (
+            WEIGHTED_STATE_CONTRACT_VERSION if config.weighted_policy else STATE_CONTRACT_VERSION
+        ),
         "domain_id": config.domain_id,
         "global_limit": config.global_limit,
         "global_queue_limit": config.global_queue_limit,
         "admin": {"id": config.admin.id},
         "projects": [
             {"id": project.id, "cap": project.cap, "queue_limit": project.queue_limit,
+             **({"weight": project.weight} if config.weighted_policy else {}),
              "slots": [
                  {"id": slot.id, "principal_id": slot.id,
                   "lanes": slot.lanes, "queue_limit": slot.queue_limit}
@@ -467,6 +498,8 @@ def semantic_digest(config: CoordinatorConfig) -> str:
             for project in config.projects
         ],
     }
+    if config.weighted_policy:
+        policy["weighted_policy"] = True
     if config.dns_slot_id is not None:
         policy["dns_slot_id"] = config.dns_slot_id
     encoded = json.dumps(policy, sort_keys=True, ensure_ascii=False,

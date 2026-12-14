@@ -19,6 +19,7 @@ from ._coordinator_schema import (
     LedgerError,
     LedgerSnapshot,
 )
+from ._coordinator_trace import GrantTrace
 
 LaneKey = tuple[str, int]
 _NS_PER_MS = 1_000_000
@@ -30,12 +31,14 @@ class SchedulingPlan:
 
     Apply replacements in the given order (including each intermediate rank
     rebase) to preserve the partial per-project UNIQUE rank index. Persist the
-    final domain cursor in the same transaction. The supplied snapshot's
+    final scheduling position in the same transaction. The supplied snapshot's
     project, slot and administrative recovery rows are unchanged.
+    A missing grants tuple means the trace could not capture the whole plan.
     """
 
     snapshot: LedgerSnapshot
     lane_updates: tuple[LaneRow, ...]
+    grants: tuple[GrantTrace, ...] | None = ()
 
 
 def validate_clock_ns(value: object, previous_ns: int | None = None) -> int:
@@ -80,17 +83,33 @@ def _transition(row: LaneRow, state: str, reason: str | None = None) -> LaneRow:
 class _Pass:
     """Working indexes derived solely from this transaction's input rows."""
 
-    def __init__(self, snapshot: LedgerSnapshot, now_ns: int) -> None:
+    def __init__(
+        self, snapshot: LedgerSnapshot, now_ns: int, grant_trace_limit: int | None,
+    ) -> None:
         self.original = snapshot
+        self.now_ns = now_ns
         self.rows = {_key(row): row for row in snapshot.lanes}
         self.updates: list[LaneRow] = []
         self.projects = {row.project_id: row for row in snapshot.projects}
-        self.ring = tuple(sorted(self.projects))
-        self.cursor = self.ring.index(snapshot.domain.project_cursor)
+        project_ids = tuple(sorted(self.projects))
+        if snapshot.weighted_cycle is None:
+            self.ring = project_ids
+            project_cursor = snapshot.domain.project_cursor
+            if project_cursor is None:
+                raise LedgerError("Missing project cursor")
+            self.cursor = self.ring.index(project_cursor)
+        else:
+            self.ring = snapshot.weighted_cycle
+            position = snapshot.domain.weighted_position
+            if position is None:
+                raise LedgerError("Missing weighted position")
+            self.cursor = position
+        self.grant_trace_limit = grant_trace_limit
+        self.grant_trace: list[GrantTrace] | None = [] if grant_trace_limit is not None else None
         self.slots = {row.slot_id: row for row in snapshot.slots}
         self.grants: Counter[str] = Counter()
         self.slot_queued: Counter[str] = Counter()
-        outstanding: dict[str, list[LaneRow]] = {p: [] for p in self.ring}
+        outstanding: dict[str, list[LaneRow]] = {p: [] for p in project_ids}
         for row in snapshot.lanes:
             if row.state == "GRANTED":
                 self.grants[row.project_id] += 1
@@ -114,11 +133,27 @@ class _Pass:
         return (self.total_grants < self.original.domain.global_limit
                 and self.grants[project_id] < self.projects[project_id].cap)
 
-    def _grant(self, row: LaneRow, project_index: int) -> None:
+    def _grant(self, row: LaneRow, token_index: int) -> None:
+        if self.grant_trace_limit is not None and self.grant_trace is not None:
+            if len(self.grant_trace) >= self.grant_trace_limit:
+                self.grant_trace = None
+            else:
+                try:
+                    eligible_projects = tuple(
+                        project for project, queue in self.queues.items()
+                        if queue and self._capacity(project)
+                    )
+                    self.grant_trace.append(GrantTrace(
+                        row.project_id, row.slot_id, row.generation, row.lane, row.seq,
+                        self.now_ns, row.deadline_ns, token_index, eligible_projects,
+                    ))
+                except Exception:
+                    # Represent lost instrumentation as a whole-event drop.
+                    self.grant_trace = None
         self._record(_transition(row, "GRANTED"))
         self.total_grants += 1
         self.grants[row.project_id] += 1
-        self.cursor = (project_index + 1) % len(self.ring)
+        self.cursor = (token_index + 1) % len(self.ring)
 
     def promote(self) -> None:
         while self.total_grants < self.original.domain.global_limit:
@@ -127,10 +162,11 @@ class _Pass:
                 project_id = self.ring[index]
                 queue = self.queues[project_id]
                 if queue and self._capacity(project_id):
-                    row = queue.popleft()
+                    row = queue[0]
+                    self._grant(row, index)
+                    queue.popleft()
                     self.total_queued -= 1
                     self.slot_queued[row.slot_id] -= 1
-                    self._grant(row, index)
                     break
             else:
                 # No eligible demand; cursor moves only on grant.
@@ -142,7 +178,11 @@ class _Pass:
         if deadline is not None and now_ns >= deadline:
             self._record(_transition(candidate, "EXPIRED", "QUEUE_DEADLINE"))
         elif self._capacity(project_id):
-            self._grant(candidate, self.ring.index(project_id))
+            try:
+                index = self.ring.index(project_id, self.cursor)
+            except ValueError:
+                index = self.ring.index(project_id)
+            self._grant(candidate, index)
         elif deadline is None:
             self._record(_transition(candidate, "REJECTED", "CAPACITY"))
         elif (self.total_queued >= self.original.domain.global_queue_limit
@@ -163,30 +203,44 @@ class _Pass:
                                  deadline_ns=deadline))
 
     def plan(self) -> SchedulingPlan:
+        domain = self.original.domain
+        if self.original.weighted_cycle is None:
+            domain = replace(domain, project_cursor=self.ring[self.cursor])
+        else:
+            domain = replace(domain, weighted_position=self.cursor)
         snapshot = replace(
             self.original,
-            domain=replace(self.original.domain, project_cursor=self.ring[self.cursor]),
+            domain=domain,
             lanes=tuple(self.rows[_key(row)] for row in self.original.lanes),
         )
-        return SchedulingPlan(snapshot, tuple(self.updates))
+        grants: tuple[GrantTrace, ...] | None = () if self.grant_trace_limit is None else None
+        if self.grant_trace is not None:
+            try:
+                grants = tuple(self.grant_trace)
+            except Exception:
+                # Trace materialization must not invalidate a scheduling plan.
+                pass
+        return SchedulingPlan(snapshot, tuple(self.updates), grants)
 
 
-def schedule(snapshot: LedgerSnapshot, *, now_ns: int) -> SchedulingPlan:
-    """Expire due queues and grant eligible project FIFO heads by persisted RR.
+def schedule(
+    snapshot: LedgerSnapshot, *, now_ns: int, grant_trace_limit: int | None = None,
+) -> SchedulingPlan:
+    """Expire due queues and promote eligible FIFO heads in persisted rotation.
 
     Use a single owner-validated evaluation time for expiry and selection.
     For a valid CANCEL/COMPLETE/FENCE/RECOVER, supply the snapshot after its
     own transition (but still in the same uncommitted owner transaction).
     """
     now = validate_clock_ns(now_ns)
-    policy = _Pass(snapshot, now)
+    policy = _Pass(snapshot, now, grant_trace_limit)
     policy.promote()
     return policy.plan()
 
 
 def acquire(
     snapshot: LedgerSnapshot, *, slot_id: str, lane: int, seq: int,
-    wait_ms: int, admitted_ns: int, now_ns: int,
+    wait_ms: int, admitted_ns: int, now_ns: int, grant_trace_limit: int | None = None,
 ) -> SchedulingPlan:
     """Plan a new ACTIVE acquisition, servicing all older eligible queues first.
 
@@ -210,7 +264,7 @@ def acquire(
             or not any(s.slot_id == slot_id and s.status == "ACTIVE" for s in snapshot.slots)):
         raise LedgerError("New acquisition precondition not met")
     candidate = replace(_transition(previous, "INITIAL"), seq=seq, wait_ms=wait_ms)
-    policy = _Pass(snapshot, now)
+    policy = _Pass(snapshot, now, grant_trace_limit)
     policy.promote()
     policy.admit(candidate, now, deadline)
     return policy.plan()

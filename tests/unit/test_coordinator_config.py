@@ -183,6 +183,31 @@ def test_config_materializes_defaults_and_sorts_identity() -> None:
     assert "/var/lib" not in repr(config)
 
 
+def test_weighted_policy_cycle_and_digest() -> None:
+    obj = _server()
+    obj["projects"][0]["weight"] = 2
+    obj["projects"].append({
+        "id": "c", "weight": 4,
+        "slots": [{"id": "w", "lanes": 1, "credential_file": "/secrets/w"}],
+    })
+    disabled = _parse(obj)
+    assert disabled.weighted_cycle is None
+    assert [p.weight for p in disabled.projects] == [1, 2, 4]
+    disabled_defaults = replace(disabled, projects=tuple(replace(p, weight=1) for p in disabled.projects))
+    assert semantic_digest(disabled) == semantic_digest(disabled_defaults)
+    enabled = _parse(obj | {"weighted_policy": True, "dns_slot_id": None, "global_queue_limit": 128})
+    assert enabled.weighted_cycle == tuple("cbcacbc")
+    obj["projects"].reverse()
+    assert semantic_digest(_parse(obj | {"weighted_policy": True})) == semantic_digest(enabled)
+    tied = replace(enabled, projects=tuple(replace(p, weight=2) for p in enabled.projects))
+    assert tied.weighted_cycle == tuple("abcabc")
+    assert len({semantic_digest(c) for c in (disabled, enabled, tied)}) == 3
+    bounded = replace(enabled, projects=(replace(enabled.projects[0], weight=14), *enabled.projects[1:]))
+    assert len(bounded.weighted_cycle) == 20
+    with pytest.raises(ConfigurationError):
+        replace(enabled, projects=(replace(enabled.projects[0], weight=15), *enabled.projects[1:]))
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("schema_version", 0), ("schema_version", True), ("schema_version", "1"),
     ("schema_version", 1.0), ("domain_id", "1" * 31), ("domain_id", None),
@@ -190,6 +215,7 @@ def test_config_materializes_defaults_and_sorts_identity() -> None:
     ("global_limit", 16385), ("global_limit", True), ("global_limit", 1.0),
     ("global_limit", "5"), ("global_queue_limit", None), ("global_queue_limit", -1),
     ("global_queue_limit", 16385), ("global_queue_limit", False),
+    ("weighted_policy", 1), ("weighted_policy", "true"), ("weighted_policy", None),
     ("projects", []), ("projects", [None] * 17), ("projects", {}),
     ("admin", []), ("transport", None), ("unknown-SECRET", None),
 ])
@@ -212,6 +238,7 @@ def test_missing_required_fields(field: str) -> None:
 @pytest.mark.parametrize(("key", "value"), [
     ("id", "bad.id"), ("cap", 11), ("cap", 0), ("cap", False), ("cap", None),
     ("queue_limit", -1), ("queue_limit", 1025), ("queue_limit", 1.5),
+    ("weight", 0), ("weight", -1), ("weight", True), ("weight", 2.0), ("weight", "2"),
     ("slots", []), ("slots", [None] * 17), ("slots", "x"), ("wat", 2),
 ])
 def test_invalid_project_fields(key: str, value: object) -> None:

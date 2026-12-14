@@ -6,6 +6,9 @@ local to this trace's single owner epoch, not a durable commit identifier.
 Lane deltas describe committed *net* changes in canonical slot/lane order
 (including changes to lanes other than the command target); this is not the
 order of individual writes/grants inside a transaction.
+Weighted transactions also carry the individual grants in scheduler order.
+Pre-grant eligibility describes queued FIFO heads at that decision, so an
+immediate acquisition can be a grant with no eligible queued projects.
 
 Clock samples use the same coordinator monotonic clock domain when used by
 the service. Receipt is entry to the framed-request admission adapter for a
@@ -68,6 +71,19 @@ class LaneTraceChange:
 
 
 @dataclass(frozen=True, slots=True)
+class GrantTrace:
+    project_id: str
+    slot_id: str
+    generation: int
+    lane: int
+    seq: int
+    decision_ns: int
+    queued_deadline_ns: int | None
+    token_index: int
+    eligible_projects: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TransactionTrace:
     sequence: int
     operation: str
@@ -83,14 +99,19 @@ class TransactionTrace:
     changes: tuple[LaneTraceChange, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class WeightedTransactionTrace(TransactionTrace):
+    grants: tuple[GrantTrace, ...]
+
+
 class CoordinatorTrace:
     """One epoch's bounded whole-event ring, owned by one coordinator.
 
-    Capacity counts units (one per event plus one per changed lane), not
-    bytes or just event count. Each unit contains only fixed fields and
-    bounded enrolled identifiers. The ring drops oldest whole events or an
-    event too large to fit; no partial delta may be mistaken for a complete
-    commit. Sequence gaps and dropped count include failed trace records.
+    Capacity counts one unit per event, changed lane and weighted grant.
+    Each unit contains only fixed fields and bounded enrolled identifiers.
+    The ring drops oldest whole events or an event too large to fit; no
+    partial delta may be mistaken for a complete commit. Sequence gaps and
+    dropped count include failed trace records.
     The caller must choose capacity for its measurement window; absent or
     dropped trace is unavailable evidence, not proof of absent transactions.
 
@@ -108,11 +129,17 @@ class CoordinatorTrace:
         self._sequence = 0
         self._dropped = 0
         self._owner: Thread | None = None
+        self._weighted_policy = False
 
-    def _bind(self) -> None:
+    def _bind(self, *, weighted_policy: bool = False) -> None:
         if self._owner is not None:
             raise ValueError("Coordinator trace already bound to an owner")
         self._owner = current_thread()
+        self._weighted_policy = weighted_policy
+
+    @property
+    def grant_limit(self) -> int | None:
+        return self._capacity - 1 if self._weighted_policy else None
 
     @property
     def dropped(self) -> int:
@@ -135,17 +162,22 @@ class CoordinatorTrace:
         self, operation: Operation | str, admitted: AuthenticatedRequest | None,
         owner_entry_ns: int | None, outcome: TraceOutcome,
         before: LedgerSnapshot | None = None, after: LedgerSnapshot | None = None,
+        *, grants: tuple[GrantTrace, ...] | None = (),
     ) -> None:
         try:
             assert self._owner is current_thread()
             self._sequence += 1
+            if grants is None or len(grants) >= self._capacity:
+                self._dropped += 1
+                return
+            base_units = 1 + len(grants)
             confirmed_ns = self.sample_ns() if outcome == TraceOutcome.COMMITTED else None
             changes: list[LaneTraceChange] = []
             if before is not None and after is not None:
                 for old, new in zip(before.lanes, after.lanes, strict=True):
                     if old == new:
                         continue
-                    if len(changes) + 2 > self._capacity:
+                    if base_units + len(changes) + 1 > self._capacity:
                         self._dropped += 1
                         return
                     changes.append(LaneTraceChange(new.slot_id, new.project_id, new.lane,
@@ -164,13 +196,18 @@ class CoordinatorTrace:
                 receipt_ns = admitted.framed_receipt_ns
                 if type(receipt_ns) is not int or not MIN_CLOCK <= receipt_ns <= MAX_RANK:
                     receipt_ns = None
-            event = TransactionTrace(
+            event_fields = (
                 self._sequence, str(operation), slot_id, generation, expected_generation,
                 lane, seq, receipt_ns, owner_entry_ns, confirmed_ns, outcome, tuple(changes),
             )
-            units = 1 + len(event.changes)
+            event = (WeightedTransactionTrace(*event_fields, grants) if self._weighted_policy
+                     else TransactionTrace(*event_fields))
+            units = base_units + len(changes)
             while self._units + units > self._capacity:
-                self._units -= 1 + len(self._events.popleft().changes)
+                removed = self._events.popleft()
+                self._units -= 1 + len(removed.changes)
+                if isinstance(removed, WeightedTransactionTrace):
+                    self._units -= len(removed.grants)
                 self._dropped += 1
             self._events.append(event)
             self._units += units

@@ -18,7 +18,9 @@ from pycompute_guard._coordinator_protocol import (
     ErrorCode, Operation, WireError, encode_request,
 )
 from pycompute_guard._coordinator_schema import bootstrap_ledger, configure_writer
-from pycompute_guard._coordinator_trace import CoordinatorTrace, TraceOutcome
+from pycompute_guard._coordinator_trace import (
+    CoordinatorTrace, GrantTrace, TraceOutcome, TransactionTrace, WeightedTransactionTrace,
+)
 from pycompute_guard._coordinator_views import Readiness
 from test_coordinator_owner import (
     A, B, ADMIN, NONCE, Clock, FaultConnection, Headroom, _config, _request, _row,
@@ -57,6 +59,7 @@ def test_framed_receipt_owner_entry_and_confirmed_commit_are_distinct(tmp_path: 
         assert admitted.framed_receipt_ns == 100
         assert owner.execute(admitted).fields["state"] == "GRANTED"
         start, register, acquire = trace.snapshot()
+        assert type(acquire) is TransactionTrace  # legacy event shape
         assert start.operation == "STARTUP" and start.sequence == 1
         assert start.owner_entry_ns == 10 and start.commit_confirmed_ns == 20
         assert register.operation == Operation.REGISTER
@@ -78,6 +81,63 @@ def test_framed_receipt_owner_entry_and_confirmed_commit_are_distinct(tmp_path: 
         represented = repr(trace.snapshot())
         assert NONCE not in represented and _TOKENS[A].decode() not in represented
         assert "boot_nonce" not in represented and "wait_ms" not in represented
+
+
+@pytest.mark.parametrize("capacity", [100, 6])
+def test_weighted_trace_orders_old_promotions_even_when_new_acquire_rejects(
+    tmp_path: Path, capacity: int,
+) -> None:
+    legacy = _config()
+    a, b = legacy.projects
+    config = replace(legacy, weighted_policy=True, global_limit=2, global_queue_limit=4, projects=(
+        replace(a, cap=2), replace(b, weight=3, slots=(replace(b.slots[0], lanes=3),)),
+    ))
+    clock = Clock()
+    trace = CoordinatorTrace(capacity, clock_ns=clock)
+    with closing(sqlite3.connect(tmp_path / "weighted.db", isolation_level=None)) as db:
+        bootstrap_ledger(db, config)
+        owner = CoordinatorOwner(db, config, check_headroom=Headroom(), clock_ns=clock, trace=trace)
+        for principal in (A, B):
+            owner.execute(_request(Operation.REGISTER, principal))
+        for principal, project_id, slot_id, token in ((A, "a", "s1", 1), (B, "b", "s2", 2)):
+            owner.execute(_request(Operation.ACQUIRE, principal))
+            direct = trace.snapshot()[-1]
+            assert isinstance(direct, WeightedTransactionTrace)
+            assert direct.grants == (GrantTrace(project_id, slot_id, 1, 1, 1, 0, None, token, ()),)
+        assert db.execute("SELECT weighted_position FROM domain").fetchone() == (3,)
+        assert owner.execute(_request(Operation.ACQUIRE, A, lane=3, wait_ms=1)).fields["state"] == "QUEUED"
+        for principal, lane in ((A, 2), (B, 2), (B, 3)):
+            assert owner.execute(_request(Operation.ACQUIRE, principal, lane=lane,
+                                          wait_ms=1000)).fields["state"] == "QUEUED"
+        # A synthetic committed free-slot snapshot isolates promotion during
+        # ACQUIRE. A normal COMPLETE would promote in its own transaction.
+        db.execute("UPDATE lane SET state='SETTLED', reason='RETIRED', completion_origin='CLIENT' "
+                   "WHERE state='GRANTED'").close()
+        previous, dropped = trace.snapshot()[-1], trace.dropped
+        clock.now = 1_000_000
+        rejected = _request(Operation.ACQUIRE, A, seq=2)
+        assert owner.execute(rejected).fields["state"] == "REJECTED"
+        assert db.execute("SELECT weighted_position FROM domain").fetchone() == (2,)
+        assert db.execute("SELECT slot_id,lane,state FROM lane WHERE state IN ('EXPIRED','GRANTED') "
+                          "ORDER BY slot_id,lane").fetchall() == [
+                              ("s1", 2, "GRANTED"), ("s1", 3, "EXPIRED"), ("s2", 2, "GRANTED"),
+                          ]
+        assert _row(db, lane=3, slot="s2")[2] == "QUEUED"  # B became capped after its grant.
+        if capacity == 6:
+            assert trace.snapshot()[-1] == previous
+            assert trace.dropped == dropped + 1
+        else:
+            event = trace.snapshot()[-1]
+            assert isinstance(event, WeightedTransactionTrace)
+            assert event.outcome == TraceOutcome.COMMITTED
+            assert event.grants == (
+                GrantTrace("b", "s2", 1, 2, 1, clock.now, 1_000_000_000, 3, ("a", "b")),
+                GrantTrace("a", "s1", 1, 2, 1, clock.now, 1_000_000_000, 1, ("a",)),
+            )
+        assert owner.execute(rejected).fields["state"] == "REJECTED"
+        owner.tick()
+        assert trace.snapshot()[-1].sequence == previous.sequence + 2
+        assert db.execute("SELECT weighted_position FROM domain").fetchone() == (2,)
 
 
 def test_command_promotion_expiry_tick_shutdown_and_observational_replay(tmp_path: Path) -> None:
@@ -164,6 +224,9 @@ class RollbackFault(FaultConnection):
     failed_write = False
 
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        if self.failure == "after_position_write" and sql.startswith("UPDATE domain SET weighted_position"):
+            super().execute(sql, parameters).close()
+            raise sqlite3.OperationalError("synthetic-private-marker")
         if self.failure == "rollback":
             if sql.startswith("UPDATE lane"):
                 self.failed_write = True
@@ -174,20 +237,28 @@ class RollbackFault(FaultConnection):
         return super().execute(sql, parameters)
 
 
-@pytest.mark.parametrize(("failure", "expected"), [
-    ("update", TraceOutcome.PRECOMMIT_FAILED),
-    ("rollback", TraceOutcome.ROLLBACK_UNCERTAIN),
-    ("before_commit", TraceOutcome.COMMIT_UNCERTAIN),
-    ("after_commit", TraceOutcome.COMMIT_UNCERTAIN),
+@pytest.mark.parametrize(("weighted", "failure", "expected"), [
+    (False, "update", TraceOutcome.PRECOMMIT_FAILED),
+    (False, "rollback", TraceOutcome.ROLLBACK_UNCERTAIN),
+    (False, "before_commit", TraceOutcome.COMMIT_UNCERTAIN),
+    (False, "after_commit", TraceOutcome.COMMIT_UNCERTAIN),
+    (True, "after_position_write", TraceOutcome.PRECOMMIT_FAILED),
+    (True, "before_commit", TraceOutcome.COMMIT_UNCERTAIN),
+    (True, "after_commit", TraceOutcome.COMMIT_UNCERTAIN),
 ])
 def test_failed_attempt_has_no_commit_time_or_deltas_and_reopen_is_new_epoch(
-    tmp_path: Path, failure: str, expected: TraceOutcome,
+    tmp_path: Path, weighted: bool, failure: str, expected: TraceOutcome,
 ) -> None:
     path = tmp_path / "ledger.db"
+    config = _config()
+    if weighted:
+        config = replace(config, weighted_policy=True, projects=(
+            config.projects[0], replace(config.projects[1], weight=2),
+        ))
     trace = CoordinatorTrace(100, clock_ns=Clock())
     with closing(sqlite3.connect(path, isolation_level=None, factory=RollbackFault)) as db:
-        bootstrap_ledger(db, _config())
-        owner = CoordinatorOwner(db, _config(), check_headroom=Headroom(),
+        bootstrap_ledger(db, config)
+        owner = CoordinatorOwner(db, config, check_headroom=Headroom(),
                                  clock_ns=Clock(), trace=trace)
         owner.execute(_request(Operation.REGISTER))
         db.failure = failure
@@ -197,16 +268,27 @@ def test_failed_attempt_has_no_commit_time_or_deltas_and_reopen_is_new_epoch(
         event = trace.snapshot()[-1]
         assert event.operation == Operation.ACQUIRE and event.outcome == expected
         assert event.commit_confirmed_ns is None and not event.changes
+        if weighted:
+            assert isinstance(event, WeightedTransactionTrace) and not event.grants
+        if failure == "after_position_write":
+            assert not db.in_transaction
+            assert db.execute("SELECT weighted_position FROM domain").fetchone() == (0,)
+            assert _row(db)[2] == "INITIAL"
         assert "synthetic-private-marker" not in repr(event)
         assert owner.readiness == Readiness.UNAVAILABLE
     with closing(sqlite3.connect(path, isolation_level=None)) as db:
         configure_writer(db)
         reopened = CoordinatorTrace(100, clock_ns=Clock())
-        owner = CoordinatorOwner(db, _config(), check_headroom=Headroom(),
+        owner = CoordinatorOwner(db, config, check_headroom=Headroom(),
                                  clock_ns=Clock(), trace=reopened)
         start, = reopened.snapshot()
         assert start.sequence == 1 and start.operation == "STARTUP"
         assert start.outcome == TraceOutcome.COMMITTED
+        if weighted:
+            assert isinstance(start, WeightedTransactionTrace) and not start.grants
+            assert db.execute("SELECT weighted_position FROM domain").fetchone() == (
+                2 if failure == "after_commit" else 0,
+            )
         if failure == "after_commit":
             assert len(start.changes) == 1
             delta = start.changes[0]

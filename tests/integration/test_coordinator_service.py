@@ -21,7 +21,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,6 +39,7 @@ from pycompute_guard._coordinator_schema import LedgerError
 from pycompute_guard._coordinator_service import ServiceCleanupError, run_coordinator_service
 from pycompute_guard._coordinator_store import bootstrap_store, open_store
 from pycompute_guard._coordinator_tls import build_client_tls_context
+from pycompute_guard._coordinator_trace import CoordinatorTrace
 from pycompute_guard._coordinator_transport import CoordinatorTransport
 
 _DOMAIN = "a" * 32
@@ -46,7 +47,7 @@ _NONCES = {"slot-a": "b" * 32, "slot-b": "c" * 32}
 _TOKENS = {"slot-a": b"1" * 64, "slot-b": b"2" * 64, "admin": b"3" * 64}
 
 
-def _service_child(config_file, policy, stop, ready, report, fault, port, release):
+def _service_child(config_file, policy, stop, ready, report, fault, port, release, trace_file):
     # Fixture-controlled pauses establish committed-but-unseen and
     # never-started command ordering; fault injection models failed cleanup.
     # Patch only within the independent synthetic child process.
@@ -93,6 +94,7 @@ def _service_child(config_file, policy, stop, ready, report, fault, port, releas
             second_queued.set()
         return ticket
 
+    trace = CoordinatorTrace(256) if trace_file is not None else None
     try:
         with (
             patch.object(CoordinatorOwner, "execute", fail_owner)
@@ -105,7 +107,7 @@ def _service_child(config_file, policy, stop, ready, report, fault, port, releas
             patch.object(CoordinatorTransport, "stop_acquiring", stop_unconfirmed)
             if fault == "stop-cleanup" else nullcontext(),
         ):
-            run_coordinator_service(config_file, policy, stop=stop, ready=ready)
+            run_coordinator_service(config_file, policy, stop=stop, ready=ready, trace=trace)
     except ServiceCleanupError:
         report.send("cleanup")
         # The process remains live, with its store lock still held.
@@ -113,6 +115,10 @@ def _service_child(config_file, policy, stop, ready, report, fault, port, releas
     except Exception:
         report.send("unavailable")
     else:
+        if trace is not None:
+            Path(trace_file).write_text(json.dumps({
+                "events": [asdict(event) for event in trace.snapshot()], "dropped": trace.dropped,
+            }), encoding="ascii")
         report.send("stopped")
     finally:
         report.close()
@@ -202,13 +208,13 @@ class LinuxCoordinatorServiceTests(unittest.TestCase):
             credential=load_credential(str(self.directory / "admin"), self.policy),
         )
 
-    def _start(self, fault=None, *, expect_ready=True):
+    def _start(self, fault=None, *, expect_ready=True, trace_file=None):
         context = multiprocessing.get_context("spawn")
         stop, ready, release = context.Event(), context.Event(), context.Event()
         receiver, sender = context.Pipe(duplex=False)
         process = context.Process(target=_service_child, args=(
             str(self.config_file), self.policy, stop, ready, sender, fault,
-            self.ports[Listener.ACQUIRE], release,
+            self.ports[Listener.ACQUIRE], release, trace_file,
         ))
         process.start()
         sender.close()
@@ -431,6 +437,72 @@ class LinuxCoordinatorServiceTests(unittest.TestCase):
             charged = [r for r in store.snapshot.lanes if r.state == "GRANTED"]
             self.assertEqual(len(charged), 1)
             self.assertEqual((charged[0].slot_id, charged[0].seq, charged[0].uncertain), (a, 1, 1))
+
+    def test_weighted_fifo_rotation_and_retained_position_with_real_tls(self):
+        a, b = "slot-a", "slot-b"
+        legacy = self.config
+        weighted = replace(legacy, weighted_policy=True, projects=(
+            legacy.projects[0], replace(legacy.projects[1], weight=2),
+        ))
+        root = Path(legacy.state_dir)
+        bootstrap_store(weighted, self.policy)
+        originals = {name: (root / name).read_bytes() for name in ("ledger.db", "owner.lock")}
+        process, _, ready, receiver, _ = self._start(expect_ready=False)
+        self._report(process, receiver, "unavailable")
+        self.assertFalse(ready.is_set())
+        self.assertEqual({name: (root / name).read_bytes() for name in originals}, originals)
+        self.config_file.write_text(json.dumps(asdict(weighted)), encoding="ascii")
+
+        process, _, _, _, _ = self._start()
+        for name in (a, b):
+            self._register(name)
+        self.assertEqual(self._lane(a, Operation.ACQUIRE, wait_ms=0)["state"], "GRANTED")
+        for name, lane in ((a, 2), (b, 2), (a, 3), (b, 1)):
+            self.assertEqual(self._lane(name, Operation.ACQUIRE, lane=lane, wait_ms=30000)["state"], "QUEUED")
+        self._lane(a, Operation.COMPLETE, reason="RETIRED")
+        self.assertEqual(self._lane(b, Operation.READ, lane=2)["state"], "GRANTED")
+        self.assertEqual(self._lane(b, Operation.READ)["state"], "QUEUED")
+        self._lane(b, Operation.COMPLETE, lane=2, reason="RETIRED")
+        self.assertEqual(self._lane(b, Operation.READ)["state"], "GRANTED")
+        self.assertEqual(self._lane(a, Operation.READ, lane=2)["state"], "QUEUED")
+        process.kill()
+        process.join(3)
+        self.assertFalse(process.is_alive())
+        with open_store(weighted, self.policy) as store:
+            self.assertEqual(store.snapshot.domain.schema_version, 2)
+            self.assertEqual(store.snapshot.domain.weighted_position, 1)
+            self.assertEqual([(row.slot_id, row.lane) for row in store.snapshot.lanes
+                              if row.state == "GRANTED"], [(b, 1)])
+
+        trace_file = self.directory / "weighted-trace.json"
+        process, stop, _, receiver, _ = self._start(trace_file=trace_file)
+        self.assertTrue(self._lane(b, Operation.READ)["uncertain"])
+        for lane in (2, 3):
+            observed = self._lane(a, Operation.READ, lane=lane)
+            self.assertEqual((observed["state"], observed["reason"]), ("CANCELLED", "RESTART"))
+        for name in (a, b):
+            self.assertEqual(self._lane(name, Operation.ACQUIRE, lane=2, seq=2,
+                                       wait_ms=30000)["state"], "QUEUED")
+        self._lane(b, Operation.COMPLETE, reason="RETIRED")
+        self.assertEqual(self._lane(a, Operation.READ, lane=2, seq=2)["state"], "GRANTED")
+        self.assertEqual(self._lane(b, Operation.READ, lane=2, seq=2)["state"], "QUEUED")
+        self._lane(b, Operation.COMPLETE, reason="RETIRED")  # confirmed completion retry
+        self._lane(a, Operation.COMPLETE, lane=2, seq=2, reason="RETIRED")
+        self.assertEqual(self._lane(b, Operation.READ, lane=2, seq=2)["state"], "GRANTED")
+        self._lane(b, Operation.COMPLETE, lane=2, seq=2, reason="RETIRED")
+        stop.set()
+        self._report(process, receiver, "stopped")
+        captured = json.loads(trace_file.read_text(encoding="ascii"))
+        self.assertEqual(captured["dropped"], 0)
+        self.assertEqual(captured["events"][0]["operation"], "STARTUP")
+        grants = [grant for event in captured["events"] for grant in event["grants"]]
+        self.assertEqual(
+            [(g["slot_id"], g["lane"], g["seq"], g["token_index"], g["eligible_projects"]) for g in grants],
+            [(a, 2, 2, 1, ["project-a", "project-b"]), (b, 2, 2, 2, ["project-b"])],
+        )
+        with open_store(weighted, self.policy) as store:
+            self.assertEqual(store.snapshot.domain.weighted_position, 0)
+            self.assertFalse(any(row.state in ("GRANTED", "QUEUED") for row in store.snapshot.lanes))
 
     def test_unexpected_transport_fault_freezes_without_discarding_grant(self):
         bootstrap_store(self.config, self.policy)

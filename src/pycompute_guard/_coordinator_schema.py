@@ -15,9 +15,10 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import cast
 
-from ._coordinator_config import CoordinatorConfig, semantic_digest
+from ._coordinator_config import MAX_TOTAL_WEIGHT, CoordinatorConfig, semantic_digest
 
 SCHEMA_VERSION = 1
+WEIGHTED_SCHEMA_VERSION = 2
 PAGE_SIZE = 4096
 MAX_PAGES = 16384
 MAX_SEQUENCE = (1 << 53) - 1
@@ -44,21 +45,25 @@ def _int_check(column: str, minimum: int, maximum: int) -> str:
     return f"typeof({column}) = 'integer' AND {column} BETWEEN {minimum} AND {maximum}"
 
 
+def _domain_ddl(version: int, cursor_column: str) -> tuple[str, str, str, str]:
+    return ("table", "domain", "domain", f"""CREATE TABLE domain (
+    singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+    schema_version INTEGER NOT NULL CHECK ({_int_check("schema_version", version, version)}),
+    domain_id TEXT NOT NULL CHECK ({_text_pattern("domain_id", 32, "[^0-9a-f]", exact=True)}),
+    config_digest TEXT NOT NULL CHECK ({_text_pattern("config_digest", 64, "[^0-9a-f]", exact=True)}),
+    global_limit INTEGER NOT NULL CHECK ({_int_check("global_limit", 1, 16384)}),
+    global_queue_limit INTEGER NOT NULL CHECK ({_int_check("global_queue_limit", 0, 16384)}),
+    {cursor_column}
+)""")
+
+
 _DDL: tuple[tuple[str, str, str, str], ...] = (
     ("table", "project", "project", f"""CREATE TABLE project (
     project_id TEXT NOT NULL PRIMARY KEY CHECK ({_id_check("project_id")}),
     cap INTEGER NOT NULL CHECK ({_int_check("cap", 1, 16384)}),
     queue_limit INTEGER NOT NULL CHECK ({_int_check("queue_limit", 0, 1024)})
 )"""),
-    ("table", "domain", "domain", f"""CREATE TABLE domain (
-    singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
-    schema_version INTEGER NOT NULL CHECK ({_int_check("schema_version", 1, 1)}),
-    domain_id TEXT NOT NULL CHECK ({_text_pattern("domain_id", 32, "[^0-9a-f]", exact=True)}),
-    config_digest TEXT NOT NULL CHECK ({_text_pattern("config_digest", 64, "[^0-9a-f]", exact=True)}),
-    global_limit INTEGER NOT NULL CHECK ({_int_check("global_limit", 1, 16384)}),
-    global_queue_limit INTEGER NOT NULL CHECK ({_int_check("global_queue_limit", 0, 16384)}),
-    project_cursor TEXT NOT NULL REFERENCES project(project_id)
-)"""),
+    _domain_ddl(SCHEMA_VERSION, "project_cursor TEXT NOT NULL REFERENCES project(project_id)"),
     ("table", "slot", "slot", f"""CREATE TABLE slot (
     slot_id TEXT NOT NULL PRIMARY KEY CHECK ({_id_check("slot_id")}),
     project_id TEXT NOT NULL REFERENCES project(project_id),
@@ -126,6 +131,12 @@ _DDL: tuple[tuple[str, str, str, str], ...] = (
      "CREATE UNIQUE INDEX lane_project_fifo ON lane(project_id, rank) WHERE state = 'QUEUED'"),
 )
 
+_WEIGHTED_DOMAIN = _domain_ddl(
+    WEIGHTED_SCHEMA_VERSION,
+    f"weighted_position INTEGER NOT NULL CHECK ({_int_check('weighted_position', 0, MAX_TOTAL_WEIGHT - 1)})",
+)
+_WEIGHTED_DDL = tuple(_WEIGHTED_DOMAIN if row[1] == "domain" else row for row in _DDL)
+
 _AUTO_INDEXES = (
     ("index", "sqlite_autoindex_project_1", "project", None),
     ("index", "sqlite_autoindex_slot_1", "slot", None),
@@ -135,6 +146,7 @@ _AUTO_INDEXES = (
     ("index", "sqlite_autoindex_latest_admin_recovery_1", "latest_admin_recovery", None),
 )
 _EXPECTED_SCHEMA = frozenset((*_DDL, *_AUTO_INDEXES))
+_WEIGHTED_SCHEMA = frozenset((*_WEIGHTED_DDL, *_AUTO_INDEXES))
 
 
 class LedgerError(Exception):
@@ -153,7 +165,8 @@ class DomainRow:
     config_digest: str
     global_limit: int
     global_queue_limit: int
-    project_cursor: str
+    project_cursor: str | None
+    weighted_position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +223,7 @@ class LedgerSnapshot:
     slots: tuple[SlotRow, ...]
     lanes: tuple[LaneRow, ...]
     recoveries: tuple[RecoveryRow, ...]
+    weighted_cycle: tuple[str, ...] | None = None
 
 
 def _require(condition: bool) -> None:
@@ -380,9 +394,12 @@ def _validate(connection: sqlite3.Connection, config: CoordinatorConfig) -> Ledg
     _check_connection(connection)
     _settings(connection)
     _require(type(config) is CoordinatorConfig)
-    _require(_scalar(connection, "PRAGMA user_version") == SCHEMA_VERSION)
+    cycle = config.weighted_cycle
+    version = SCHEMA_VERSION if cycle is None else WEIGHTED_SCHEMA_VERSION
+    expected_schema = _EXPECTED_SCHEMA if cycle is None else _WEIGHTED_SCHEMA
+    _require(_scalar(connection, "PRAGMA user_version") == version)
     schema = _rows(connection, "SELECT type,name,tbl_name,sql FROM main.sqlite_master LIMIT 15")
-    _require(len(schema) == len(_EXPECTED_SCHEMA) and frozenset(schema) == _EXPECTED_SCHEMA)
+    _require(len(schema) == len(expected_schema) and frozenset(schema) == expected_schema)
     _require(_rows(connection, "PRAGMA integrity_check(1)") == [("ok",)])
     _require(connection.execute("PRAGMA foreign_key_check").fetchone() is None)
 
@@ -399,14 +416,15 @@ def _validate(connection: sqlite3.Connection, config: CoordinatorConfig) -> Ledg
     _integer(recovery_count, 0, len(expected_slots))
 
     a, b, c, d, e, f, g = _rows(connection, "SELECT * FROM domain")[0]
-    domain = DomainRow(_integer(a, 1, 1), _integer(b, 1, 1), _pattern(c, _NONCE),
+    domain = DomainRow(_integer(a, 1, 1), _integer(b, version, version), _pattern(c, _NONCE),
                        _pattern(d, _DIGEST), _integer(e, 1, 16384), _integer(f, 0, 16384),
-                       _pattern(g, _ID))
+                       _pattern(g, _ID) if cycle is None else None,
+                       None if cycle is None else _integer(g, 0, len(cycle) - 1))
     project_map = {p.project_id: p for p in projects}
     _require(domain.domain_id == config.domain_id and domain.config_digest == semantic_digest(config)
              and domain.global_limit == config.global_limit
              and domain.global_queue_limit == config.global_queue_limit
-             and domain.project_cursor in project_map)
+             and (cycle is not None or domain.project_cursor in project_map))
     actual_projects = tuple(
         ProjectRow(_pattern(a, _ID), _integer(b, 1, 16384), _integer(c, 0, 1024))
         for a, b, c in _rows(connection, "SELECT * FROM project ORDER BY project_id")
@@ -485,7 +503,7 @@ def _validate(connection: sqlite3.Connection, config: CoordinatorConfig) -> Ledg
                 domain.domain_id, slot.slot_id, marker.generation, charged, marker.evidence_ref, marker.operator_id))
         recoveries.append(marker)
     _require(not admin_rows)
-    return LedgerSnapshot(domain, actual_projects, tuple(slots), tuple(lanes), tuple(recoveries))
+    return LedgerSnapshot(domain, actual_projects, tuple(slots), tuple(lanes), tuple(recoveries), cycle)
 
 
 def _rollback(connection: sqlite3.Connection) -> None:
@@ -524,6 +542,7 @@ def bootstrap_ledger(connection: sqlite3.Connection, config: CoordinatorConfig) 
     """
     _require(type(config) is CoordinatorConfig)
     configure_writer(connection, initializing=True)
+    version = WEIGHTED_SCHEMA_VERSION if config.weighted_policy else SCHEMA_VERSION
     try:
         connection.execute("BEGIN IMMEDIATE")
         # SQLite may initialize page 1 inside BEGIN IMMEDIATE. The physical
@@ -532,9 +551,9 @@ def bootstrap_ledger(connection: sqlite3.Connection, config: CoordinatorConfig) 
         _integer(_scalar(connection, "PRAGMA page_count"), 0, 1)
         _require(_scalar(connection, "PRAGMA user_version") == 0)
         _require(not _rows(connection, "SELECT name FROM main.sqlite_master LIMIT 1"))
-        for _, _, _, ddl in _DDL:
+        for _, _, _, ddl in (_WEIGHTED_DDL if config.weighted_policy else _DDL):
             connection.execute(ddl)
-        connection.execute("PRAGMA user_version = 1")
+        connection.execute(f"PRAGMA user_version = {version}")
         for project in config.projects:
             connection.execute("INSERT INTO project VALUES (?,?,?)", (project.id, project.cap, project.queue_limit))
             for slot in project.slots:
@@ -544,9 +563,9 @@ def bootstrap_ledger(connection: sqlite3.Connection, config: CoordinatorConfig) 
                     "INSERT INTO lane VALUES (?,?,?,0,0,'INITIAL',NULL,NULL,NULL,0,NULL,NULL)",
                     ((slot.id, index, project.id) for index in range(1, slot.lanes + 1)),
                 )
-        connection.execute("INSERT INTO domain VALUES (1,1,?,?,?,?,?)",
-                           (config.domain_id, semantic_digest(config), config.global_limit,
-                            config.global_queue_limit, config.projects[0].id))
+        connection.execute("INSERT INTO domain VALUES (1,?,?,?,?,?,?)",
+                           (version, config.domain_id, semantic_digest(config), config.global_limit,
+                            config.global_queue_limit, 0 if config.weighted_policy else config.projects[0].id))
         result = _validate(connection, config)
     except BaseException as error:
         if connection.in_transaction:

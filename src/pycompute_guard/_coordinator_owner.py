@@ -91,7 +91,8 @@ class CoordinatorOwner:
         self._busy = True
         self._trace = trace
         if trace is not None:
-            trace._bind()
+            trace._bind(weighted_policy=config.weighted_policy)
+        self._grant_trace_limit = trace.grant_limit if trace is not None else None
         self._trace_entry_ns = trace.sample_ns() if trace is not None else None
         before = self._snapshot()
         self._transaction(before, lambda snapshot: self._stop_queues(snapshot, "RESTART", uncertain=True),
@@ -176,13 +177,19 @@ class CoordinatorOwner:
             self._check_headroom()
         for row in plan.lane_updates:
             self._write_lane(row)
-        if plan.snapshot.domain.project_cursor != before.domain.project_cursor:
+        if plan.snapshot.domain.weighted_position != before.domain.weighted_position:
+            self._update("UPDATE domain SET weighted_position=? WHERE singleton=1",
+                         (plan.snapshot.domain.weighted_position,))
+        elif plan.snapshot.domain.project_cursor != before.domain.project_cursor:
             self._update("UPDATE domain SET project_cursor=? WHERE singleton=1",
                          (plan.snapshot.domain.project_cursor,))
         return plan.snapshot
 
+    def _schedule(self, snapshot: LedgerSnapshot) -> SchedulingPlan:
+        return schedule(snapshot, now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit)
+
     def _transaction(self, before: LedgerSnapshot,
-                     change: Callable[[LedgerSnapshot], LedgerSnapshot], *,
+                     change: Callable[[LedgerSnapshot], LedgerSnapshot | SchedulingPlan], *,
                      operation: Operation | str,
                      admitted: AuthenticatedRequest | None = None) -> LedgerSnapshot:
         """Prove committed input and proposed output under the writer lock.
@@ -196,7 +203,8 @@ class CoordinatorOwner:
             original = validate_ledger(self._connection, self._config)
             if original != before:
                 raise LedgerError("Owner committed snapshot changed")
-            proposed = change(original)
+            result = change(original)
+            proposed = self._apply(original, result) if isinstance(result, SchedulingPlan) else result
             if validate_ledger(self._connection, self._config) != proposed:
                 raise LedgerError("Owner proposed snapshot mismatch")
         except BaseException as error:
@@ -229,7 +237,8 @@ class CoordinatorOwner:
             raise CommitUncertainError("Owner commit outcome unknown; discard connection") from None
         if self._trace is not None:
             self._trace._record(operation, admitted, self._trace_entry_ns,
-                                TraceOutcome.COMMITTED, before, proposed)
+                                TraceOutcome.COMMITTED, before, proposed,
+                                grants=result.grants if isinstance(result, SchedulingPlan) else ())
         return proposed
 
     def _stop_queues(self, snapshot: LedgerSnapshot, reason: str, *,
@@ -361,12 +370,11 @@ class CoordinatorOwner:
             if self._readiness != Readiness.READY:
                 raise WireError(ErrorCode.UNAVAILABLE)
 
-            def admit(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+            def admit(snapshot: LedgerSnapshot) -> SchedulingPlan:
                 admitted_ns = self._sample()
-                plan = acquire(snapshot, slot_id=slot.slot_id, lane=row.lane,
-                               seq=seq, wait_ms=cast(int, q["wait_ms"]),
-                               admitted_ns=admitted_ns, now_ns=self._sample())
-                return self._apply(snapshot, plan)
+                return acquire(snapshot, slot_id=slot.slot_id, lane=row.lane,
+                               seq=seq, wait_ms=cast(int, q["wait_ms"]), admitted_ns=admitted_ns,
+                               now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit)
 
             return lane_result(self._transaction(
                 before, admit, operation=operation, admitted=admitted), admitted)
@@ -383,7 +391,7 @@ class CoordinatorOwner:
             raise WireError(ErrorCode.CONFLICT)
         updated = replace(slot, status="FENCED")
 
-        def fence(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+        def fence(snapshot: LedgerSnapshot) -> SchedulingPlan:
             self._write_slot(updated)
             rows = []
             for row in snapshot.lanes:
@@ -396,7 +404,7 @@ class CoordinatorOwner:
                         self._write_lane(row)
                 rows.append(row)
             changed = replace(_with_slot(snapshot, updated), lanes=tuple(rows))
-            return self._apply(changed, schedule(changed, now_ns=self._sample()))
+            return self._schedule(changed)
 
         return registration_result(self._transaction(
             before, fence, operation=admitted.request.operation, admitted=admitted), admitted)
@@ -427,7 +435,7 @@ class CoordinatorOwner:
             raise WireError(ErrorCode.CONFLICT)
         updated = replace(slot, status="CLOSED")
 
-        def recover(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+        def recover(snapshot: LedgerSnapshot) -> SchedulingPlan:
             # The authenticated operator attests external containment of the
             # entire incarnation, including when the charged set is empty.
             # Neither the evidence reference nor the audit time is itself
@@ -449,7 +457,7 @@ class CoordinatorOwner:
             markers.append(marker)
             changed = replace(_with_slot(snapshot, updated), lanes=tuple(rows),
                               recoveries=tuple(sorted(markers, key=lambda row: row.slot_id)))
-            return self._apply(changed, schedule(changed, now_ns=self._sample()))
+            return self._schedule(changed)
 
         return registration_result(self._transaction(
             before, recover, operation=admitted.request.operation, admitted=admitted), admitted)
@@ -502,11 +510,11 @@ class CoordinatorOwner:
 
     def _lane_transition(self, before: LedgerSnapshot, admitted: AuthenticatedRequest,
                          row: LaneRow) -> Result:
-        def transition(snapshot: LedgerSnapshot) -> LedgerSnapshot:
+        def transition(snapshot: LedgerSnapshot) -> LedgerSnapshot | SchedulingPlan:
             self._write_lane(row)
             changed = _with_lane(snapshot, row)
             if self._readiness == Readiness.READY:
-                return self._apply(changed, schedule(changed, now_ns=self._sample()))
+                return self._schedule(changed)
             return changed
 
         return lane_result(self._transaction(
@@ -519,8 +527,7 @@ class CoordinatorOwner:
             if self._readiness != Readiness.READY:
                 return
             before = self._snapshot()
-            self._transaction(before, lambda snapshot: self._apply(
-                snapshot, schedule(snapshot, now_ns=self._sample())), operation="TICK")
+            self._transaction(before, self._schedule, operation="TICK")
         except LedgerError:
             raise WireError(ErrorCode.UNAVAILABLE) from None
         finally:

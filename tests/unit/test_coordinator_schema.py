@@ -65,6 +65,13 @@ def test_bootstrap_fixed_layout_settings_and_reopen(tmp_path: Path) -> None:
         before = bootstrap_ledger(db, config)
         assert not db.in_transaction
         assert before.domain.config_digest == semantic_digest(config)
+        # Canonical policy and exact SQLite schema captured from the v0.2.0 release source.
+        assert before.domain.config_digest == "63e7e66a1e2cd2c7e51e94ace2c5212e25c9f5fa59bdf122faadfc1a98cadfca"
+        schema = db.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master ORDER BY name").fetchall()
+        assert hashlib.sha256(json.dumps(schema, separators=(",", ":")).encode()).hexdigest() == (
+            "50c3567b8c81f24fe1016840b0f103d4fffc65e56b7d6b4fab7bb6a999d03f0d"
+        )
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
         assert before.domain.project_cursor == "a"
         assert [(s.slot_id, s.project_id, s.principal_id, s.generation, s.boot_nonce, s.status)
                 for s in before.slots] == [
@@ -94,8 +101,40 @@ def test_bootstrap_fixed_layout_settings_and_reopen(tmp_path: Path) -> None:
             validate_ledger(db, replace(config, domain_id="ff" * 16))
         with pytest.raises(LedgerError):
             validate_ledger(db, replace(config, global_limit=4))
+        with pytest.raises(LedgerError):
+            validate_ledger(db, replace(config, weighted_policy=True))
     assert path.read_bytes() == original_bytes
     assert b"/secrets/" not in original_bytes
+
+
+def test_weighted_ledger_requires_version_policy_weights_and_bounded_position(tmp_path: Path) -> None:
+    path = tmp_path / "weighted.db"
+    legacy = _config()
+    config = replace(legacy, weighted_policy=True)
+    changed = replace(config, projects=(replace(config.projects[0], weight=2), config.projects[1]))
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        initial = bootstrap_ledger(db, config)
+        assert initial.domain.schema_version == 2
+        assert initial.domain.weighted_position == 0
+        assert initial.weighted_cycle == ("a", "b")
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        pristine = path.read_bytes()
+        for incompatible in (legacy, changed):
+            with pytest.raises(LedgerError):
+                validate_ledger(db, incompatible)
+            assert path.read_bytes() == pristine
+        for corrupt, restore in (
+            ("UPDATE domain SET weighted_position=2", "UPDATE domain SET weighted_position=0"),
+            ("PRAGMA user_version=3", "PRAGMA user_version=2"),
+            ("CREATE TABLE unknown (n INTEGER)", "DROP TABLE unknown"),
+        ):
+            db.execute(corrupt)
+            invalid = path.read_bytes()
+            with pytest.raises(LedgerError):
+                validate_ledger(db, config)
+            assert path.read_bytes() == invalid
+            db.execute(restore)
+        assert validate_ledger(db, config) == initial
 
 
 def test_bootstrap_refuses_memory_existing_empty_format_and_wal(tmp_path: Path) -> None:

@@ -126,7 +126,7 @@ jobs:
   dns-hybrid:
     name: Mixed numeric and DNS x86-64 witness (functional only)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
         with:
@@ -213,3 +213,18 @@ jobs:
             printf 'Public guard deployment hybrid witness failed at stage %s.\n' "$stage"
             exit "$result"
           fi
+      - name: Exercise an occupied public guard across a Compose restart (noncertifying)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-occupied-compose-reopen-XXXXXXXX")"
+          chmod 700 "$evidence"
+          # The witness builds offline, owns its internal Compose project,
+          # and completes teardown before it returns success.
+          python scripts/shared_compose_reopen.py --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
+            > "$evidence/process.log" 2>&1
+          echo 'Occupied public guard Compose reopen witness PASS (noncertifying).'

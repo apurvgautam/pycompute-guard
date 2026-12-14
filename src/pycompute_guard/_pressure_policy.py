@@ -146,11 +146,17 @@ class PressureController:
             self._streak = 0
             return
         observed_ns = observation.observed_ns
-        if (scheduled_ns + _SAMPLE_NS <= active_since_ns
-                or (type(observed_ns) is int and observed_ns < active_since_ns)):
+        if type(observed_ns) is int and observed_ns < active_since_ns:
             return
 
         started_ns = self._sample_start(observation, now_ns)
+        # A valid read can begin in the previous slot and complete with the
+        # proof that activates admission.
+        if scheduled_ns + _SAMPLE_NS <= active_since_ns and (
+            started_ns is None or observed_ns != active_since_ns
+        ):
+            return
+
         previous = self._last_interval
         if previous is not None:
             previous_slot_ns, previous_delivery_ns, previous_start_ns = previous

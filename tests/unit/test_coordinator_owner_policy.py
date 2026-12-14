@@ -584,15 +584,22 @@ def test_adaptive_owner_shrinks_below_retained_occupancy_and_keeps_settlement(
         def acquire_lane(slot: str, *, seq: int = 1, wait: int = 30_000) -> Result:
             return command(Operation.ACQUIRE, slot, generation=1, lane=1, seq=seq, wait_ms=wait)
 
-        def finish(slot: str) -> None:
-            command(Operation.COMPLETE, slot, generation=1, lane=1, seq=1, reason="RETIRED")
+        def finish(slot: str, *, seq: int = 1) -> None:
+            command(Operation.COMPLETE, slot, generation=1, lane=1, seq=seq, reason="RETIRED")
 
         def states() -> dict[str, str]:
             return dict(reader.execute("SELECT slot_id,state FROM lane"))
 
         def reading(second: int, data: CgroupMemoryReading, last_loss: int | None = None) -> None:
-            now[0] = second * billion
-            owner.tick(PressureCapture(now[0], now[0], data, last_loss))
+            scheduled = second * billion
+            if data.status == "known":
+                started = scheduled + 990 * MS
+                observed = started + 20 * MS
+                now[0] = observed + 30 * MS
+                owner.tick(PressureCapture(scheduled, observed, data, last_loss, started_ns=started))
+            else:
+                now[0] = scheduled
+                owner.tick(PressureCapture(scheduled, scheduled, data, last_loss))
 
         for slot in "abcd":
             command(Operation.REGISTER, slot, expected_generation=0)
@@ -607,8 +614,10 @@ def test_adaptive_owner_shrinks_below_retained_occupancy_and_keeps_settlement(
         acquire_lane("a")
         acquire_lane("b")
         assert states() == {"a": "GRANTED", "b": "QUEUED", "c": "INITIAL", "d": "INITIAL"}
-        for second in range(2, 6):
+        for second in range(2, 5):
             reading(second, low)
+            assert states()["b"] == "QUEUED"
+        reading(5, low)
         acquire_lane("c")
         assert states() == {"a": "GRANTED", "b": "GRANTED", "c": "QUEUED", "d": "INITIAL"}
         for second in range(6, 16):
@@ -621,7 +630,7 @@ def test_adaptive_owner_shrinks_below_retained_occupancy_and_keeps_settlement(
         acquire_lane("d", wait=0)
         assert states()["d"] == "REJECTED"
 
-        reading(16, CgroupMemoryReading("lost"), 16 * billion)
+        reading(17, CgroupMemoryReading("lost"), 17 * billion)
         acquire_lane("b")
         finish("b")
         with pytest.raises(WireError) as suspended:
@@ -629,8 +638,17 @@ def test_adaptive_owner_shrinks_below_retained_occupancy_and_keeps_settlement(
         assert suspended.value.code == ErrorCode.UNAVAILABLE
         assert states() == {"a": "SETTLED", "b": "SETTLED", "c": "QUEUED", "d": "REJECTED"}
 
-        # The same owner's observer can restore positively proven scope.
-        reading(17, low, 16 * billion)
+        # Restore after cooldown so the fifth qualifying read can raise the limit.
+        loss_ns = 17 * billion
+        reading(26, low, loss_ns)
         assert states()["c"] == "GRANTED"
+        acquire_lane("d", seq=2)
+        assert states()["d"] == "QUEUED"
+        for second in range(27, 30):
+            reading(second, low, loss_ns)
+            assert states()["d"] == "QUEUED"
+        reading(30, low, loss_ns)
+        assert states()["d"] == "GRANTED"
         finish("c")
-        assert states() == {"a": "SETTLED", "b": "SETTLED", "c": "SETTLED", "d": "REJECTED"}
+        finish("d", seq=2)
+        assert states() == dict.fromkeys("abcd", "SETTLED")

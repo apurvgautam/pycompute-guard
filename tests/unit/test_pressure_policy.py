@@ -84,6 +84,37 @@ def test_verification_and_measurement_from_the_same_capture_start_a_fresh_run() 
     assert _sample(controller, 5) == 2
 
 
+@pytest.mark.parametrize("restoring", [False, True], ids=["startup", "restoration"])
+@pytest.mark.parametrize(
+    ("proof_delay_ns", "start_offset_ns", "final_limit"),
+    [
+        pytest.param(0, 990_000_000, 2, id="same-capture"),
+        pytest.param(1, 990_000_000, 1, id="older-capture"),
+        pytest.param(0, None, 1, id="no-actual-start"),
+        pytest.param(0, NS, 1, id="invalid-actual-start"),
+    ],
+)
+def test_cross_slot_capture_can_start_a_run_with_its_own_verification(
+    restoring: bool, proof_delay_ns: int, start_offset_ns: int | None, final_limit: int,
+) -> None:
+    controller = _verified() if restoring else PressureController(minimum=1, hard_cap=3)
+    if restoring:
+        assert _sample(controller, 1) == 1
+        assert controller.observe(PressureEnvelopeLost(2 * NS), now_ns=2 * NS).suspended
+
+    for slot in range(3, 8):
+        captured = (slot + 1) * NS + 10_000_000
+        delivered = captured + 30_000_000
+        if slot == 3:
+            proof_ns = captured + proof_delay_ns
+            assert controller.observe(PressureEnvelopeVerified(proof_ns), now_ns=delivered) == PressureAdmission(1)
+            start = None if start_offset_ns is None else slot * NS + start_offset_ns
+        else:
+            start = slot * NS + 990_000_000
+        assert _sample(controller, slot, observed_ns=captured, now_ns=delivered,
+                       started_ns=start) == (final_limit if slot == 7 else 1)
+
+
 def test_exact_thresholds_and_one_slot_changes_at_cooldown_boundary() -> None:
     controller = _verified(minimum=2, hard_cap=4)
     scale = 1 << 60

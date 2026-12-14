@@ -15,6 +15,7 @@ from pycompute_guard import (
 from pycompute_guard._coordinator_protocol import ErrorCode, Operation, Request, Result, build_result
 from pycompute_guard._scheduler import _ClaimPhase, _RetirementProof
 from pycompute_guard._shared_registration import RegistrationLifecycle
+from pycompute_guard._shared_trace import _SharedClientTrace
 from pycompute_guard.errors import ShutdownError
 from test_engine import Fake, identity, until
 
@@ -606,3 +607,266 @@ async def test_late_accepted_ack_drops_payload_only_after_control_returns() -> N
             cp.reply("SETTLED", reason="GENERATION_TERMINATED")
         await close(guard)
     assert not guard._active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue", [0, 1], ids=["zero-Q", "full-Q"])
+@pytest.mark.parametrize(
+    "queue_timeout,response_timeout,emit_at,apply_at,error",
+    [
+        pytest.param(.125, 1, .0625, .0625, None, id="positive-early"),
+        pytest.param(.125, 1, .125, .125, QueueTimeoutError, id="positive-exact"),
+        pytest.param(.125, 1, .25, .25, QueueTimeoutError, id="positive-late"),
+        pytest.param(.125, 1, .0625, .125, QueueTimeoutError, id="typed-emit-early-apply-exact"),
+        pytest.param(.125, 1, .0625, .25, QueueTimeoutError, id="typed-emit-early-apply-late"),
+        pytest.param(0, 1, .25, .25, None, id="explicit-zero-early"),
+        pytest.param(0, 1, .25, 1, ResponseTimeoutError, id="explicit-zero-response-exact"),
+        pytest.param(0, 1, .25, 1.125, ResponseTimeoutError, id="explicit-zero-response-late"),
+        pytest.param(.125, .125, .0625, .125, QueueTimeoutError, id="queue-response-tie"),
+        pytest.param(None, 1, .25, .25, None, id="unlimited-queue"),
+    ],
+)
+async def test_capacity_nowait_owner_application_boundaries(
+    monkeypatch, queue, queue_timeout, response_timeout, emit_at, apply_at, error,
+) -> None:
+    guard, backend, rpc = await setup(queue + 1, queue, queue + 1)
+    guard._shared_trace = trace = _SharedClientTrace(1000)
+    if queue:
+        # Existing waiter has already taken a claim, but still charges Q.
+        # This is real full-Q pressure, not just the degenerate Q=0 case.
+        older = asyncio.create_task(guard.run(identity, 0))
+        older_req = await attempt(rpc, 0, Operation.ACQUIRE)
+        older_record = next(iter(guard._active))
+        assert older_record.phase is _ClaimPhase.PRECLAIM
+        assert list(guard._waiting) == [older_record]
+
+    entered = threading.Event()
+    unlock = threading.Event()
+
+    def block() -> None:
+        entered.set()
+        assert unlock.wait(5)
+
+    guard._lane.submit(block)
+    try:
+        await until(entered.is_set)
+        original = guard._loop.time
+        start = original()
+        # Freeze admitted time until the owner boundary is exercised.
+        # No observed test outcome depends on a real .125-second timeout.
+        monkeypatch.setattr(guard._loop, "time", lambda: start)
+        job = asyncio.create_task(guard.run_with(
+            RunOptions(queue_timeout=queue_timeout, response_timeout=response_timeout), identity, 1,
+        ))
+        for _ in range(100):
+            if len(rpc.attempts) > queue:
+                break
+            await asyncio.sleep(0)
+        assert len(rpc.attempts) == queue + 1
+        req = rpc.attempts[queue]
+        assert req.request.operation is Operation.ACQUIRE
+        record = next(r for r in guard._active if r.args == (1,))
+        lane = guard._shared.claims[record]
+        assert req.wait_ms == 0
+        assert len(guard._active) == queue + 1 and len(guard._waiting) == queue
+        assert record not in guard._waiting
+        assert record.phase is _ClaimPhase.PRECLAIM
+        assert record.response_deadline is not None
+        assert record.response_deadline == start + response_timeout
+        if queue_timeout not in (None, 0):
+            assert record.armed_queue_deadline == start + queue_timeout
+        else:
+            assert record.armed_queue_deadline is None
+        assert start + apply_at < lane.deadline
+
+        # Queue the genuine fake RPC callback before returning to the owner.
+        # Sample its typed emission and the later owner apply independently;
+        # a fake typed emission is not a validated HTTP transport receipt.
+        monkeypatch.setattr(guard._loop, "time", lambda: start + emit_at)
+        req.reply("GRANTED", joined=None)
+        assert not lane.replied
+        monkeypatch.setattr(guard._loop, "time", lambda: start + apply_at)
+        # The queued _reply is ready before any due timer callback.
+        # This yields an event-loop turn, not a wall-clock delay.
+        await asyncio.sleep(0)
+        assert lane.replied
+        assert len(guard._waiting) == queue
+        assert record in guard._active and not backend.submissions
+        events = [e for e in trace.drain() if e.lane == lane.number]
+        emitted, = [e for e in events if e.event == "rpc_logical_emit"]
+        applied, = [e for e in events if e.event == "rpc_apply"]
+        assert emitted.reason == "fake_typed_result"
+        assert emitted.observed_at == start + emit_at
+        assert applied.time == start + apply_at
+        assert applied.row_state == "GRANTED"
+        assert trace.dropped == 0
+        if error is None:
+            assert applied.reason == "AUTHORIZED"
+            assert any(e.event == "grant_applied" for e in events)
+            assert guard._command is record and record.retirement is None
+            assert not record.queue_armed and record.armed_queue_deadline is None
+            # Keep the lane blocked until after q; the owner still leaves
+            # the command available, then the real control take can occur.
+            monkeypatch.setattr(guard._loop, "time", lambda: start + .25)
+            guard._advance()
+            assert guard._command is record and not record.result.done()
+        else:
+            assert applied.reason == "RECONCILE"
+            assert not any(e.event == "grant_applied" for e in events)
+            assert record.retirement is _RetirementProof.NOT_SUBMITTED
+            assert record.result_detached and guard._command is None
+            assert not record.queue_armed
+        # Resume a ticking monotonic clock from the last synthetic instant,
+        # only now allowing real control-thread and physical-join progress.
+        offset = guard._loop.time() - original()
+        monkeypatch.setattr(guard._loop, "time", lambda: original() + offset)
+        if error is not None:
+            with pytest.raises(error):
+                await job
+            assert len(rpc.attempts) == queue + 1  # physical ACQUIRE join is still pending
+        req.join.set_result(True)
+    finally:
+        unlock.set()
+
+    if error is None:
+        await until(lambda: len(backend.submissions) == 1 and guard._dispatching is None)
+        assert backend.submissions[0][0] == (1,)
+        handoff, = [e for e in trace.drain() if e.event == "handoff"]
+        assert handoff.lane_taken_at >= start + .25
+        if record.queue_deadline is not None:
+            assert handoff.lane_taken_at > record.queue_deadline
+        backend.finish(0)
+        assert await job == 1
+    else:
+        assert not backend.submissions
+    reason = "RETIRED" if error is None else "NOT_SUBMITTED"
+    cp = await attempt(rpc, queue + 1, Operation.COMPLETE)
+    assert cp.request.fields["reason"] == reason
+    cp.reply("SETTLED", reason=reason, joined=None)
+    await until(lambda: lane.replied)
+    assert record in guard._active and len(guard._waiting) == queue
+    cp.join.set_result(True)
+    await until(lambda: record not in guard._active)
+    if queue:
+        assert list(guard._active) == list(guard._waiting) == [older_record]
+        older_req.reply("GRANTED")
+        n = len(backend.submissions)
+        await until(lambda: len(backend.submissions) == n + 1)
+        assert backend.submissions[n][0] == (0,)
+        backend.finish(n)
+        assert await older == 0
+        (await attempt(rpc, queue + 2, Operation.COMPLETE)).reply("SETTLED", reason="RETIRED")
+    await until(lambda: not guard._active)
+    assert not guard._waiting
+    await close(guard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("elapsed", [0, 1], ids=["exact", "late"])
+async def test_response_expiry_before_control_take_preserves_not_submitted_proof(monkeypatch, elapsed) -> None:
+    guard, backend, rpc = await setup(1, 1, 1)
+    entered = threading.Event()
+    unlock = threading.Event()
+
+    def block() -> None:
+        entered.set()
+        assert unlock.wait(5)
+
+    guard._lane.submit(block)
+    try:
+        await until(entered.is_set)
+        job = asyncio.create_task(guard.run_with(
+            RunOptions(queue_timeout=10, response_timeout=20), identity, 1,
+        ))
+        req = await attempt(rpc, 0, Operation.ACQUIRE)
+        record = next(iter(guard._active))
+        req.reply("GRANTED")
+        await until(lambda: guard._command is record and guard._shared.lanes[0].attempt is None)
+        assert not record.queue_armed and not guard._waiting
+        assert record.response_deadline is not None
+        original = guard._loop.time
+        monkeypatch.setattr(guard._loop, "time", lambda: record.response_deadline + elapsed)
+        # The command has been published but cannot be taken until
+        # the barrier opens. The owner can withdraw with lock proof.
+        guard._advance()
+        assert guard._command is None and guard._dispatching is record
+        assert record.retirement is _RetirementProof.NOT_SUBMITTED
+        offset = guard._loop.time() - original()
+        monkeypatch.setattr(guard._loop, "time", lambda: original() + offset)
+        with pytest.raises(ResponseTimeoutError):
+            await job
+        cp = await attempt(rpc, 1, Operation.COMPLETE)
+        assert cp.request.fields["reason"] == "NOT_SUBMITTED"
+        assert record in guard._active and not backend.submissions
+        cp.reply("SETTLED", reason="NOT_SUBMITTED", joined=None)
+        await until(lambda: guard._shared.lanes[0].replied)
+        assert record in guard._active
+        cp.join.set_result(True)
+        await until(lambda: record not in guard._active)
+    finally:
+        unlock.set()
+    await until(lambda: guard._dispatching is None)
+    assert not backend.submissions
+    await close(guard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True], ids=["cancel", "response-expiry"])
+async def test_abandonment_after_control_take_before_submit_ack_retains_claim_and_payload(monkeypatch, expire) -> None:
+    guard, backend, rpc = await setup(1, 0, 1)
+    entered = threading.Event()
+    unlock = threading.Event()
+    submit = backend.submit
+
+    def blocked_submit(fn, args, kwargs):
+        entered.set()
+        assert unlock.wait(5)
+        return submit(fn, args, kwargs)
+
+    backend.submit = blocked_submit
+    job = asyncio.create_task(guard.run_with(RunOptions(response_timeout=10), identity, 1))
+    (await attempt(rpc, 0, Operation.ACQUIRE)).reply("GRANTED")
+    record = next(iter(guard._active))
+    try:
+        await until(lambda: entered.is_set() and guard._shared.lanes[0].attempt is None)
+        assert guard._dispatching is record and guard._command is None
+        assert record.phase is _ClaimPhase.DISPATCHING and record.retirement is None
+        if expire:
+            assert record.response_deadline is not None
+            original = guard._loop.time
+            monkeypatch.setattr(guard._loop, "time", lambda: record.response_deadline)
+            guard._advance()
+            offset = guard._loop.time() - original()
+            monkeypatch.setattr(guard._loop, "time", lambda: original() + offset)
+            with pytest.raises(ResponseTimeoutError):
+                await job
+        else:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        assert record.result_detached
+        assert record.fn is identity and record.args == (1,)
+        assert record.phase is _ClaimPhase.DISPATCHING and record.retirement is None
+        assert record in guard._active and len(rpc.attempts) == 1
+        assert not backend.submissions
+        with pytest.raises(OverloadedError):
+            await guard.run(identity, 2)
+        assert len(rpc.attempts) == 1
+    finally:
+        unlock.set()
+    await until(lambda: guard._dispatching is None)
+    assert len(backend.submissions) == 1 and backend.submissions[0][0] == (1,)
+    assert record.fn is not identity and record.args == () and record.kwargs == {}
+    assert record.phase is _ClaimPhase.SUBMITTED and record.retirement is None
+    assert record in guard._active and len(rpc.attempts) == 1
+    assert not backend.submissions[0][1].cancelled()
+    backend.finish(0)
+    cp = await attempt(rpc, 1, Operation.COMPLETE)
+    assert cp.request.fields["reason"] == "RETIRED"
+    cp.reply("SETTLED", reason="RETIRED", joined=None)
+    await until(lambda: guard._shared.lanes[0].replied)
+    assert record in guard._active and record.retirement is _RetirementProof.RETIRED
+    cp.join.set_result(True)
+    await until(lambda: not guard._active)
+    assert len(backend.submissions) == 1 and len(rpc.attempts) == 2
+    await close(guard)

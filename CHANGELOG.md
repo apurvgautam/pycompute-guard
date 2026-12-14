@@ -4,6 +4,14 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
+## 0.3.0 — unreleased
+
+- Opt-in weighted shared admission with durable grant-turn order and
+  backward compatibility for policy-off v1 ledgers.
+- Opt-in estimated memory budgets for standalone and shared Guards.
+- Opt-in adaptive shared admission using a verified cgroup v2 memory
+  envelope. Outstanding grants keep their charges through limit changes.
+
 ## 0.2.0 — 2026-12-14
 
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0).

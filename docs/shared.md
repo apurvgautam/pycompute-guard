@@ -213,6 +213,42 @@ observed cgroup memory limit and its scope. See the
 [Phase 3 acceptance design](design/10-advanced-resource-sharing.md#live-support-and-verification-matrix)
 for the enabled verification profiles.
 
+### Weighted admission and adaptive pressure in the Phase 3 source
+
+To enable weighted admission, set `weighted_policy` to `true` in the
+coordinator JSON and give each project a positive integer `weight`.
+The default is one and the total can be at most 20. A higher weight
+gives a project more opportunities while it has eligible waiting work.
+Idle turns are available to other projects and every existing slot and
+queue cap still applies. Use a fresh weighted domain when activating
+the policy. Accounts and charged work in an existing v1 domain follow
+its original policy through restart and retirement.
+
+Adaptive admission is configured separately for an operator-verified
+native Linux cgroup v2 envelope. Add a `pressure` object to the
+protected coordinator config with the logical cgroup names.
+
+```json
+{
+  "minimum_limit": 1,
+  "envelope": "/pcg-workload",
+  "participant_groups": ["/pcg-workload/app-a", "/pcg-workload/app-b"]
+}
+```
+
+The coordinator must start inside the verified envelope. Provision the
+listed groups, place the enrolled application processes within them
+before starting their Guards, and establish the OS hard ceiling around
+their common envelope. The coordinator checks the cgroup hierarchy it can
+read and starts adaptive admission at the configured minimum after
+positive measurement. Sustained usage at or above 85% reduces the
+effective admission limit by one. Sustained usage at or below 70% can
+restore one slot. Each change requires five qualifying one-second
+samples and at least ten seconds since the previous change. The hard
+global permit cap remains authoritative for durable accounting.
+Settlement and recovery stay available when adaptive admission is
+suspended. See the [approved scope](design/10-advanced-resource-sharing.md#p3-03--admission-under-memory-pressure).
+
 ## Coordinator lifecycle and diagnostics
 
 For a genuinely new or independently approved empty state only, after

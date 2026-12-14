@@ -11,7 +11,7 @@ import stat
 import sys
 
 from ._coordinator_config import SharedConfig, _MIXED_DNS_PORTS, _object, _pairs, hostname_part
-from ._coordinator_files import FileKind, ProtectedFilePolicy, _hold_protected_file
+from ._coordinator_files import FileKind, ProtectedFilePolicy
 from .errors import ConfigurationError
 
 
@@ -169,6 +169,7 @@ def claim_dns_profile(config: SharedConfig) -> tuple[_DnsProfile, int]:
         raise _unsupported()
     _check_platform()
     import fcntl
+    from ._coordinator_files import _hold_protected_file
 
     uid = os.geteuid()
     lock: int | None = None

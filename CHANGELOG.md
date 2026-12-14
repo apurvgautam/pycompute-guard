@@ -4,7 +4,9 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
-## 0.2.0 — unpublished functional-release candidate
+## 0.2.0 — 2026-12-14
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0).
 
 - Explicit Linux-only shared configuration for independent enrolled application
   processes (one application process per enrolled slot), with operator-selected
@@ -27,7 +29,7 @@ PyPI publication is deferred.
   [functional release scope](docs/design/09-shared-functional-release-scope.md),
   included as reviewed static files in source distributions (not wheels).
 
-**Candidate limitations:** shared mode coordinates only conforming enrolled
+**Release limits:** shared mode coordinates only conforming enrolled
 work; it neither enforces hard OS resource limits nor guarantees hard
 cancellation or bounded shutdown. No automatic force/recovery, multi-host
 coordination, adaptive policies, or official multi-server-worker support.

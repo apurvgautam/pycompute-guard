@@ -3,30 +3,26 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
-standalone MVP is published as a [GitHub-only `0.1.0` release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0).
-PyPI publication is deferred. See the [publication record](docs/v0.1.0-publication.md)
-for the exact v0.1.0 candidate and release status. The current source is an
-**unpublished 0.2.0 functional-release candidate**
-with opt-in Linux shared admission. It is not part of the published release.
-The 0.2.0 version metadata identifies only the candidate; no 0.2.0 tag or
-publication is authorized until separate D-08 approval of the exact verified
-source and artifacts.
+standalone MVP and opt-in Linux shared admission are available in the
+[GitHub v0.2.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0).
+The [Phase 3 design](docs/design/10-advanced-resource-sharing.md) describes
+the opt-in policies and verification scope for v0.3.0.
 
 ## Installation
 
-Install the `v0.1.0` tagged source with either pip or uv:
+Install the `v0.2.0` tagged source with either pip or uv:
 
 ```sh
-python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.2.0'
 # Or, in a uv-managed project:
-uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.2.0'
 ```
 
 For the FastAPI adapter, request the extra using either tool:
 
 ```sh
-python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
-uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.1.0'
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.2.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.2.0'
 ```
 
 These are alternative packaging tools. Installing from GitHub requires Git and
@@ -79,12 +75,11 @@ Each server worker creates its own guard and budget. See the
 [FastAPI guide](docs/fastapi.md) for lifecycle setup, request handling and the
 example endpoints.
 
-## Shared admission — unpublished 0.2.0 candidate
+## Shared admission
 
-The published `v0.1.0` tag does **not** implement shared admission. From a
-matching 0.2.0 candidate checkout or its unpacked source distribution, use the
-`shared` extra for an enrolled Linux app and the `coordinator` extra for
-the Linux service and administrative CLI:
+Shared admission was introduced in v0.2.0. From a matching checkout or its
+source distribution, install `shared` for an enrolled Linux app or
+`coordinator` for the Linux service and administrative CLI.
 
 ```sh
 python -m pip install '.[shared]'
@@ -115,11 +110,9 @@ native peer and the operator use numeric IPv4 origins.
 These examples are not production certification. No hard OS resource
 enforcement, reference benchmark performance, optimality, multi-host
 coordination or multi-server-worker support is claimed.
-The guide records the scoped evidence and deferred production-scale
-reference certification and performance gates. The
-[functional release scope](docs/design/09-shared-functional-release-scope.md)
-is included in the candidate source distribution (not the wheel); required
-functional deployment (C10) and DNS safety verification are not deferred.
+The [v0.2.0 functional release scope](docs/design/09-shared-functional-release-scope.md)
+records the verified deployment profile and separately deferred reference
+certification.
 
 ## Resource inspection
 

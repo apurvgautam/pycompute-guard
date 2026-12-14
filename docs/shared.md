@@ -1,19 +1,14 @@
-# Shared admission (unpublished 0.2.0 functional-release candidate)
+# Shared admission
 
-The published GitHub-only `v0.1.0` standalone MVP does not contain this
-feature. These instructions describe the matching **0.2.0 candidate source**
-and its candidate artifacts, not a published tag or release. A tag and
-publication require separate D-08 approval of the exact verified source
-and artifacts; PyPI remains deferred. The narrow functional-release scope
-does not establish that Phase 2's production-scale gates have passed. See
-the [functional release scope](design/09-shared-functional-release-scope.md),
-provided in the checkout and candidate source distribution (not the wheel),
-for the mandatory functional gate and deferred reference certification
-requirements.
+The [GitHub v0.2.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0)
+introduced shared admission. The
+[functional release scope](design/09-shared-functional-release-scope.md)
+records its deployment evidence and the separate reference certification
+milestone.
 
 ## Choose and provision the deployment
 
-This candidate implements one logical budget domain on one Linux host,
+Shared admission uses one logical budget domain on one Linux host,
 one authoritative coordinator with a durable local SQLite ledger, and
 independent enrolled application processes (one application process per slot).
 The functional scope is limited to the native Linux, Compose and hybrid
@@ -197,6 +192,26 @@ incarnation or unverified ledger is not an invitation to register anew or
 run standalone. Outage can yield `UnavailableError` even while the guard's
 lifecycle state is `ready`. Configure callers to handle failure without
 unbounded retries or assuming non-idempotent work never ran.
+
+### Estimated memory in the Phase 3 source
+
+The Phase 3 source adds an opt-in logical byte budget per Guard. Use
+`GuardConfig(memory_budget_bytes=..., default_estimated_bytes=...)`
+to supply an operator-selected budget and an optional default estimate.
+Trusted application code can specify a per-task estimate with
+`guard.run_with(RunOptions(estimated_bytes=...), fn, ...)`. Estimates
+are positive integer bytes. An absent estimate uses the default.
+An invocation with an invalid or oversized estimate, or with neither
+an estimate nor a default while the policy is enabled, fails before
+admission. An explicit estimate requires a configured budget.
+
+The Guard reserves bytes alongside its local slot. Shared mode retains
+the charge until the existing local retirement, terminal acknowledgement
+and transport cleanup checks succeed. Each Guard has its own estimate
+and budget accounting. Use resource inspection to examine any separately
+observed cgroup memory limit and its scope. See the
+[Phase 3 acceptance design](design/10-advanced-resource-sharing.md#live-support-and-verification-matrix)
+for the enabled verification profiles.
 
 ## Coordinator lifecycle and diagnostics
 

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from typing import Any
 
+from pycompute_guard._coordinator_schema import MAX_SEQUENCE
 from pycompute_guard._coordinator_trace import (
     GrantTrace, TraceOutcome, TransactionTrace, WeightedTransactionTrace,
 )
@@ -51,7 +52,7 @@ def _ordered_grants(events: Sequence[TransactionTrace], weights: Mapping[str, in
         last_decision = event.owner_entry_ns
         for grant in event.grants:
             if (type(grant.project_id) is not str or type(grant.slot_id) is not str
-                    or any(type(number) is not int or not 1 <= number < 2**63
+                    or any(type(number) is not int or not 1 <= number <= MAX_SEQUENCE
                            for number in (grant.generation, grant.lane, grant.seq))
                     or grant.lane > 64
                     or type(grant.eligible_projects) is not tuple

@@ -6,6 +6,7 @@ import pytest
 
 from benchmarks import shared_coordinator, shared_smoke_report
 from benchmarks.shared_weighted_report import summarize_weighted
+from pycompute_guard._coordinator_schema import MAX_SEQUENCE
 from pycompute_guard._coordinator_trace import (
     GrantTrace, LaneTraceChange, LaneTraceState, TraceOutcome, WeightedTransactionTrace,
 )
@@ -75,6 +76,17 @@ def test_rejects_broken_grant_evidence(field: str) -> None:
     }
     with pytest.raises(ValueError):
         summarize_weighted([replace(row, grants=broken[field])], WEIGHTS)
+
+
+def test_rejects_consistently_out_of_range_sequence() -> None:
+    row = event(0)
+    change = row.changes[0]
+    impossible_seq = MAX_SEQUENCE + 1
+    change = replace(change, before=replace(change.before, seq=impossible_seq),
+                     after=replace(change.after, seq=impossible_seq))
+    row = replace(row, changes=(change,), grants=(replace(row.grants[0], seq=impossible_seq),))
+    with pytest.raises(ValueError, match="Invalid weighted grant identity"):
+        summarize_weighted(with_waiting_projects([row]), WEIGHTS)
 
 
 def test_rejects_eligible_project_without_a_queued_lane() -> None:

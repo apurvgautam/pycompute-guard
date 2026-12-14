@@ -12,10 +12,13 @@ def connections(record):
     return sum(event[0] == 'connect' for event in record['events'])
 
 
-def summarize(report, httpx_version):
+def summarize(report, httpx_version, *, require_daemon_fds=False):
     dns, native = report['dns'], report['native']
     if (dns['httpx'] != httpx_version or native['httpx'] != httpx_version
-            or report['fixture_cleanup'] is not True or report['closed_slots'] != {'a': 3, 'b': 7}):
+            or report['fixture_cleanup'] is not True or report['closed_slots'] != {'a': 3, 'b': 7}
+            or report['engine_version'] != '28.0.4'
+            or report['base_manifest'] != 'sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
+            or dns['profile_refusals_before_resolver'] != ['missing-profile', 'excess-workers', 'duplicate-profile']):
         raise ValueError()
     accepted, refused = (dns['records'][dns['cardinality'][key]] for key in ('accepted32', 'refused33'))
     cardinality = [[row['rows'], connections(row)] for row in (accepted, refused)]
@@ -31,7 +34,19 @@ def summarize(report, httpx_version):
         raise ValueError()
     namespace = dns['namespace_resolver']['samples']
     listeners = namespace['idle']['listeners']
-    if len(listeners) != 2:
+    joint = namespace['overlap-hold1']
+    joint_status = dns['records'][dns['lifecycle_overlap']['attempt']]
+    joint_sources = {(query['peer'], query['peer_port']) for query in report['backend']['queries']
+                     if query['stage'] == 'received' and query['plan'] in {'hold1', 'lifecycle'}}
+    if (len(listeners) != 2 or joint['listeners'] != listeners
+            or len(joint['client']) != 2 or len(joint['forwarded']) != 2
+            or len(joint_sources) != 2
+            or {tuple(row['local']) for row in joint['forwarded']} != joint_sources
+            or joint_status['lane'] is not None or joint_status['operation'] != '/v1/registration/status'
+            or joint_status['cleanup_joined'] is not True
+            or joint_status['receipt'] != {'status': 'ACTIVE', 'lanes': 1}
+            or dns['peak_active_rpc_attempts'] != 2
+            or not joint_status['events'][1][1] < waves[0]['native_settled_at'] < joint_status['events'][2][1]):
         raise ValueError()
     counts = []
     for wave in waves:
@@ -65,6 +80,12 @@ def summarize(report, httpx_version):
         access = sorted({row['fd_access'] for row in daemon.values()})
         if not set(access) <= {'read', 'EACCES', 'EPERM'}:
             raise ValueError()
+        if access == ['read']:
+            if not {row['inode'] for row in (*listeners, *joint['forwarded'])} <= set(
+                    daemon['pending-hold1']['socket_inodes']):
+                raise ValueError()
+            if {row['inode'] for row in joint['forwarded']} & set(daemon['drained-hold1']['socket_inodes']):
+                raise ValueError()
         metrics = {'process_visibility': 'process-wide', 'sample_count': len(daemon), 'fd_access': access}
         for field in ('Threads', 'VmRSS', 'VmHWM', 'FDSize', 'fds'):
             values = [row[field] for row in daemon.values() if field in row]
@@ -72,8 +93,12 @@ def summarize(report, httpx_version):
                 if not all(type(value) is int and value >= 0 for value in values):
                     raise ValueError()
                 metrics[field + '_range'] = [min(values), max(values)]
+    if require_daemon_fds and metrics.get('fd_access') != ['read']:
+        raise ValueError()
     return {'httpx': httpx_version, 'cardinality_rows_and_connects': cardinality, 'held_waves': len(waves),
             'cancelled_callers': 2, 'native_settlements_while_held': len(waves), 'late_tcp_connects': 0,
+            'simultaneous_work_and_lifecycle_resolvers': 2, 'lifecycle_status_active_and_joined': True,
+            'profile_refusals_before_resolver': dns['profile_refusals_before_resolver'],
             'persistent_embedded_listeners': len(listeners), 'socket_counts_held_then_drained': counts,
             'closed_slots': len(report['closed_slots']), 'fixture_cleanup': True, 'shared_dockerd': metrics}
 
@@ -82,10 +107,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('httpx', choices=('0.28.0', '0.28.1'))
     parser.add_argument('report', type=Path)
+    parser.add_argument('--require-daemon-fds', action='store_true')
     args = parser.parse_args()
     try:
         data = args.report.read_bytes()
-        summary = summarize(json.loads(data), args.httpx)
+        summary = summarize(json.loads(data), args.httpx, require_daemon_fds=args.require_daemon_fds)
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         raise SystemExit('Missing or inconsistent private F-069 evidence') from None
     print('F-069 hybrid evidence ' + json.dumps(summary, sort_keys=True))

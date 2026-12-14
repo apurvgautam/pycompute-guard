@@ -26,8 +26,8 @@ or general HTTP rate limiter.
 | Walkthrough | Scope and prerequisites |
 | --- | --- |
 | [Native Linux](../examples/shared_native/README.md) | Two separate app processes and a coordinator, non-root on Linux with protected files and loopback TLS. The synthetic same-UID fixture does **not** isolate apps from each other. |
-| [Compose](../examples/shared_compose/README.md) | One coordinator and two apps on a private project-local Linux bridge with separate receiving mounts, non-root UID, no published ports, verified DNS TLS identity. Trusted Docker host, BuildKit, Python 3.11+, OpenSSL and suitable local storage required. |
-| [Hybrid](../examples/shared_hybrid/README.md) | Native Linux coordinator and app plus a Linux container app on the same host with exact gateway-IP TLS identity. Requires an authorized non-root caller on actual native Linux, local rootful Docker without user-namespace remapping, BuildKit, OpenSSL, Python 3.11+, iproute2 and private namespaces. Docker Desktop, remote/rootless Docker, WSL and nonvalidated networking/storage are outside this example. Hosted synthetic live smoke recorded below. |
+| [Compose](../examples/shared_compose/README.md) | One coordinator and two apps on a private project-local Linux bridge with separate receiving mounts, non-root UID, no published ports and verified numeric IP TLS identity. Trusted Docker host, BuildKit, Python 3.11+, OpenSSL and suitable local storage required. |
+| [Hybrid](../examples/shared_hybrid/README.md) | Numeric-origin walkthrough with a native Linux coordinator and app plus a Linux container app on the same host, using exact gateway-IP TLS identity. Requires an authorized non-root caller on actual native Linux, local rootful Docker without user-namespace remapping, BuildKit, OpenSSL, Python 3.11+, iproute2 and private namespaces. Docker Desktop, remote/rootless Docker, WSL and nonvalidated networking/storage are outside this example. Hosted synthetic live smoke recorded below. |
 
 Use the matching example's fresh-only provisioning instructions to try the
 synthetic walkthrough. Do not reuse fixture credentials or topology for a
@@ -52,13 +52,55 @@ certificates can have ordinary read modes; use separately owned receiver
 copies. Do not modify or replace checked configuration, credential or
 state files during use. Plan expiry/rotation and checked restarts separately.
 
-Configure all three HTTPS origins with the same host (canonical IPv4 or
-DNS name) and distinct explicit ports; the trust CA and certificate's
-identity must match the intended peer. Use private listener exposure and
-exact configured authorities; no insecure TLS fallback, proxy or automatic
-discovery. See the [transport contract](design/08-coordinator-transport.md)
-for the protected configuration schema and wire boundaries. Host isolation,
-DNS, storage and TLS identity still require separate operator verification.
+Configure all three HTTPS origins with the same canonical IPv4 address and
+distinct explicit ports, except for the one Guard in the hostname profile
+below. The trusted certificate must contain the corresponding IP or DNS SAN.
+Keep listener exposure private and use exact configured authorities. See the
+[transport contract](design/08-coordinator-transport.md) for the protected
+configuration schema and wire boundaries. The operator verifies host
+isolation, resolver configuration where applicable, storage and TLS identity.
+
+### Approved hostname profile
+
+The candidate permits a hostname only for one Docker container Guard in the
+[mixed Docker/NSS profile](design/09-shared-functional-release-scope.md#hostname-origins).
+This is the native Linux x86-64 profile with a local rootful Docker Engine,
+one project bridge and exact host loopback publications. The hostname Guard
+runs as a non-root container process on standard-GIL CPython 3.12 and the
+verified glibc 2.41 image. Its `hosts` lookup order is `files dns`. Its only
+nameserver is Docker's embedded `127.0.0.11`, with root-only or absent search
+and the resolver options `ndots:0 timeout:5 attempts:1 edns0`.
+
+The operator verifies the host, Docker Engine, image identity, bridge,
+listener publications and the sole approved on-bridge DNS upstream before issuing the protected
+deployment profile. The profile file identifies the domain, project, slot,
+hostname, bridge subnet and gateway. Set `schema_version` to `1` and `profile`
+to `mixed-docker-nss-v1`. Supply `domain_id`, `project_id`, `slot_id`,
+`hostname` as the normalized dotted DNS name, `bridge_subnet` as a canonical
+private IPv4 CIDR and `bridge_gateway` as the canonical gateway address in
+that subnet. The profile is closed-schema JSON, limited to 2048 bytes. The
+operator mounts one protected receiving
+file read-only and sets `SharedConfig.dns_profile_file` to its absolute path.
+The coordinator designates the matching single hostname enrollment via
+`dns_slot_id`. Give each listener exactly two authorities at its configured
+port, one for the hostname and one for `127.0.0.1`.
+Configure `GuardConfig(max_workers=1)` explicitly and enroll that slot with
+one lane. Use the declared hostname on all three Guard origins and a
+matching DNS SAN. Give the numeric peers and the operator IP origins with
+the corresponding IP SAN. Keep the Docker socket and daemon controls out of
+the application container.
+
+The Guard checks the protected profile and its local environment and locks
+the verified profile file before DNS startup. A second process using that
+same file cannot start another Guard. Keep one enrollment profile and one
+Guard process for the deployment. The authenticated enrollment must report
+exactly one lane before opening readiness. Each DNS attempt rechecks the
+local resolver profile and requires the selected IPv4 address to belong to
+the approved bridge subnet before making a TCP connection. The work lane and independent
+lifecycle reservation can each hold a resolver until it physically joins.
+Neither the caller deadline nor cancellation frees an in-flight reservation
+on its own. Preserve the enrollment and outstanding claims whenever physical
+cleanup or authenticated closure remains uncertain.
 
 ## Install and opt in
 
@@ -79,8 +121,9 @@ extra; installing an extra does not itself enable coordination. All shared
 runtime paths are Linux-only. Ordinary standalone use continues to select
 `ComputeGuard()` or `ComputeGuard(GuardConfig(...))`.
 
-The public configuration is immutable and keyword-only, with eight
-required fields and no implicit endpoint, credential or enrollment.
+The public configuration is immutable and keyword-only, with eight required
+fields, plus `dns_profile_file` for the approved hostname Guard. Provision the
+endpoint, credential and enrollment explicitly.
 For instance, from a **pre-provisioned** synthetic slot's own config file:
 
 ```python
@@ -319,7 +362,8 @@ shared admission. Candidate observations separately include:
 - Independently run Compose smoke in Docker Desktop Linux ARM64:
   verified private bridge, mounts, non-root services, DNS TLS identity,
   G=1 contention snapshots, two results per app, drain and reopen (L-168).
-  This does not establish native Linux storage durability.
+  This earlier smoke predates the numeric-only Compose release walkthrough
+  and does not establish native Linux storage durability.
 - [Hosted Linux x86-64 functional smoke, run 48258609291](https://github.com/apurvgautam/pycompute-guard/actions/runs/48258609291)
   at source `002c63e`: native example and Compose/engine contention,
   drain/reopen passed on a four-logical-CPU runner. This is a functional
@@ -340,10 +384,11 @@ These reference certification and performance gates are deferred from the
 narrow functional-release scope, not replaced by these observations or waived
 for later reference certification. Functional correctness, security,
 reconciliation, the required C10 actual deployment/operator workflow and
-DNS safety verification remain mandatory under the narrowed scope. Only DNS
-numerical reference overhead measurements are deferred; actual supported
-deployment DNS evidence and functional lifecycle, outage and recovery checks
-remain required.
+DNS safety verification remain mandatory under the narrowed scope. The
+hostname profile still requires actual concurrent work and lifecycle DNS
+reservations, direct Docker daemon descriptor accounting, and functional
+lifecycle, outage and recovery evidence. The numerical DNS reference
+overhead measurements are deferred.
 See the [validation roadmap](design/06-validation-roadmap.md) for the original
 quantitative protocol. There is no measured reference throughput, latency,
 fairness, recovery-duration, overhead, optimality or hard OS resource

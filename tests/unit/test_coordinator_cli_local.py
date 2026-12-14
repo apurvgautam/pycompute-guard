@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import io
 import json
 import os
@@ -40,8 +40,8 @@ def _config(state_dir="/synthetic/state"):
         )),),
         transport=TransportConfig(
             tls_cert_file="/synthetic/cert", tls_key_file="/synthetic/key",
-            acquire_authorities=("host:1",), observe_authorities=("host:2",),
-            settlement_authorities=("host:3",),
+            acquire_authorities=("127.0.0.1:1",), observe_authorities=("127.0.0.1:2",),
+            settlement_authorities=("127.0.0.1:3",),
         ),
     )
 
@@ -132,6 +132,21 @@ class LocalCommandTests(unittest.TestCase):
                 self.assertNotIn(_SECRET, stderr)
                 bootstrap.assert_not_called()
 
+    def test_public_bootstrap_refuses_unmarked_hostname_authority(self):
+        numeric = _config()
+        config = replace(numeric, transport=replace(
+            numeric.transport, acquire_authorities=("coordinator.example:8743",),
+        ))
+        opened = OpenedFile(json.dumps(asdict(config)).encode(), FileIdentity(1, 2))
+        with (
+            patch.object(local, "_file_policy", return_value=_POLICY),
+            patch.object(local, "load_protected_file", return_value=opened),
+            patch("pycompute_guard._coordinator_store.bootstrap_store") as bootstrap,
+        ):
+            status, _, stderr = _invoke("bootstrap")
+        assert status == 2 and "INVALID_CONFIGURATION" in stderr
+        bootstrap.assert_not_called()
+
     def test_ledger_error_unavailable_no_retry_or_detail(self):
         opened = OpenedFile(json.dumps(asdict(_config())).encode(), FileIdentity(1, 2))
         with (
@@ -150,8 +165,9 @@ class LocalCommandTests(unittest.TestCase):
     def test_serve_uses_distinct_events_and_restores_handlers(self):
         original = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
         for first in (signal.SIGINT, signal.SIGTERM):
-            def run(path, policy, *, stop, ready):
+            def run(path, policy, *, stop, ready, enforce_dns_profile):
                 self.assertEqual((path, policy), (_CONFIG_PATH, _POLICY))
+                self.assertTrue(enforce_dns_profile)
                 self.assertIsNot(stop, ready)
                 self.assertFalse(stop.is_set())
                 self.assertFalse(ready.is_set())

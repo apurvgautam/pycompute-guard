@@ -14,7 +14,7 @@ import sys
 from threading import Event
 from types import FrameType
 
-from ._coordinator_config import parse_coordinator_config, validate_path
+from ._coordinator_config import parse_coordinator_config, require_public_dns_enrollment, validate_path
 from ._coordinator_files import FileKind, ProtectedFilePolicy, load_protected_file
 from .errors import ConfigurationError
 
@@ -38,6 +38,11 @@ def _bootstrap(config_file: str, policy: ProtectedFilePolicy) -> None:
     config = parse_coordinator_config(load_protected_file(
         config_file, FileKind.CONFIG, policy,
     ).data)
+    require_public_dns_enrollment(config)
+    if config.dns_slot_id is not None:
+        from ._coordinator_dns_profile import verify_dns_coordinator
+
+        verify_dns_coordinator(serving=False)
     # The store owns exclusivity, durable initialization, cleanup, and
     # refusal on any pre-existing state. No network or TLS dependency here.
     bootstrap_store(config, policy)
@@ -75,7 +80,7 @@ def _serve(config_file: str, policy: ProtectedFilePolicy) -> None:
             restore.callback(signal.signal, signum, previous)
 
         print("pycompute-guard: Coordinator service starting.", file=sys.stderr)
-        run_coordinator_service(config_file, policy, stop=stop, ready=ready)
+        run_coordinator_service(config_file, policy, stop=stop, ready=ready, enforce_dns_profile=True)
     # A normal return certifies controlled cleanup, not retirement of grants.
     print("pycompute-guard: Coordinator service stopped.", file=sys.stderr)
 

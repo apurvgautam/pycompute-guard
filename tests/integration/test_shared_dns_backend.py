@@ -13,7 +13,8 @@ are performed by the test itself. Its local UDP fixture serves one fixed
 synthetic hostname, only A records, within a finite test plan. Test only
 with synthetic credentials and ephemeral loopback TLS/SQLite service.
 
-The public guard witness uses two configured workers and 64 enrolled lanes;
+The historical Guard witness uses two configured workers and 64 enrolled lanes
+through a private test seam;
 the private capacity case separately supplies the transport its enrolled lane
 limit. Neither certifies a 64-worker deployment, hybrid, production latency,
 or native allocation bounds. Discrete samples may miss transient libc
@@ -118,11 +119,11 @@ class _Answer:
 class _LocalDns:
     """A closed, non-forwarding UDP fixture with no client or credential input."""
 
-    def __init__(self, *, capacity=False, public_guard=False):
-        assert not (capacity and public_guard)
-        self.public_guard = public_guard
-        self.reservations = 3 if public_guard else (_CAPACITY_RESERVATIONS if capacity else 1)
-        self.plan_limit = (2 * _CAPACITY_LANES + 24 if public_guard else
+    def __init__(self, *, capacity=False, guard=False):
+        assert not (capacity and guard)
+        self.guard = guard
+        self.reservations = 3 if guard else (_CAPACITY_RESERVATIONS if capacity else 1)
+        self.plan_limit = (2 * _CAPACITY_LANES + 24 if guard else
                            (_CAPACITY_PLANS if capacity else _PLAN_LIMIT))
         self.pending = queue.Queue(maxsize=self.reservations)
         self.plans = []
@@ -174,7 +175,7 @@ class _LocalDns:
                     # Public owner reconciliation issues a bounded scan of idle
                     # enrolled lanes; respond once per real request rather than
                     # predicting the order of its independent lifecycle lane.
-                    assert self.public_guard and len(self.plans) < self.plan_limit
+                    assert self.guard and len(self.plans) < self.plan_limit
                     plan = _Answer(1)
                     plan.released.set()
                     self.plans.append(plan)
@@ -671,14 +672,19 @@ async def test_actual_local_dns_private_reservations(backend_service, record_pro
 
 @pytest.mark.parametrize("backend_service", [_CAPACITY_LANES], indirect=True)
 @pytest.mark.asyncio
-async def test_actual_local_dns_public_guard_lanes(backend_service, record_property):
-    fixture, _ = backend_service
+async def test_actual_local_dns_private_guard_lanes(backend_service, record_property):
+    fixture, client = backend_service
     shared = SharedConfig(
         **{f"{kind.value}_url": f"https://{_HOST}:{port}" for kind, port in fixture.ports.items()},
         domain_id=fixture.config.domain_id, project_id="project-a", slot_id="slot-a",
         credential_file=str(fixture.directory / "slot-a"), ca_file=str(fixture.ca),
     )
-    guard = ComputeGuard(GuardConfig(max_workers=2, max_queue=1, queue_timeout=None), shared=shared)
+    # Preserve the historical private transport/owner stress cell with its
+    # two local workers and 64 enrolled lanes. The public profile is narrower.
+    from pycompute_guard._shared_rpc import _SharedRpc
+
+    guard = ComputeGuard(GuardConfig(max_workers=2, max_queue=1, queue_timeout=None))
+    guard._configure_shared(shared, rpc_factory=lambda _: _SharedRpc(client))
     markers = [fixture.directory / name for name in ("first", "disarmed", "third", "fourth")]
     tasks = []
     hold = None
@@ -714,7 +720,7 @@ async def test_actual_local_dns_public_guard_lanes(backend_service, record_prope
             }
         return samples
 
-    with _LocalDns(public_guard=True).running() as dns:
+    with _LocalDns(guard=True).running() as dns:
         process, stop, _, receiver, _ = fixture._start()
         children_before = {child.pid for child in multiprocessing.active_children()}
         observer = _ObserveBackend(fixture.ports.values(), sample_lookup=False)
@@ -887,8 +893,8 @@ async def test_actual_local_dns_public_guard_lanes(backend_service, record_prope
             assert sample["fds"] <= prior["fds"] + 2 and sample["sockets"] == prior["sockets"]
             assert sample["rss_kib"] <= prior["rss_kib"] + 16 * 1024
             assert sample["hwm_kib"] <= prior["hwm_kib"] + 16 * 1024
-    record_property("native_dns_public_guard_witness", json.dumps({
-        "scope": "actual public guard S=2,Q=1,L=64, isolated loopback DNS;"
+    record_property("native_dns_private_guard_witness", json.dumps({
+        "scope": "actual Guard via private S=2,Q=1,L=64 harness, isolated loopback DNS;"
                  " discrete warm parent and physical worker samples; not deployment certification",
         "platform": platform.platform(), "libc": platform.libc_ver(),
         "python": platform.python_version(), "openssl": ssl.OPENSSL_VERSION,

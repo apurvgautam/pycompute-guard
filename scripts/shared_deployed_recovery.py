@@ -18,11 +18,11 @@ import tempfile
 import time
 
 if __package__:
-    from .shared_deployment_smoke import EXAMPLE, ROOT, environment, require, run
-    from .shared_dns_guard_deployment import DnsComposeSmoke, compose_preflight
+    from .shared_deployment_smoke import ROOT, ComposeSmoke, environment, require, run
+    from .shared_dns_guard_deployment import compose_preflight
 else:
-    from shared_deployment_smoke import EXAMPLE, ROOT, environment, require, run
-    from shared_dns_guard_deployment import DnsComposeSmoke, compose_preflight
+    from shared_deployment_smoke import ROOT, ComposeSmoke, environment, require, run
+    from shared_dns_guard_deployment import compose_preflight
 
 
 CLIENT = Path(__file__).with_name('shared_deployed_recovery_client.py')
@@ -209,7 +209,7 @@ class Deployment:
     def setup(self):
         if self.compose:
             smoke = self.compose
-            run(sys.executable, str(EXAMPLE / 'provision.py'), str(self.root))
+            smoke.provision_numeric()
             smoke.compose('config', '--quiet')
             require(not list(self.ledger.parent.iterdir()), 'Expected fresh Compose state')
             smoke.compose_started = True
@@ -520,7 +520,7 @@ def scenario(args, *, victim, mark):
             deployment = Deployment(parent, (('slot-a', 'app-a'), ('slot-b', 'app-b')), root,
                                     root / 'server/config.json', root / 'server/state/ledger.db', 'credential')
         elif args.mode == 'compose':
-            smoke = DnsComposeSmoke(parent)
+            smoke = ComposeSmoke(parent)
             deployment = Deployment(parent, (('slot-a', 'app-a'), ('slot-b', 'app-b')), root,
                                     root / 'coordinator/config.json', root / 'state/ledger.db', 'admin.token', compose=smoke)
         else:

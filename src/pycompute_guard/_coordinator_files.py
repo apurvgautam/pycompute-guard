@@ -29,6 +29,7 @@ class FileKind(Enum):
     CERTIFICATE = "certificate"
     KEY = "key"
     RECOVERY = "recovery"
+    DNS_PROFILE = "dns-profile"
 
 
 _FILE_CAPS: Final = {
@@ -38,6 +39,7 @@ _FILE_CAPS: Final = {
     FileKind.CERTIFICATE: 64 * 1024,
     FileKind.KEY: 64 * 1024,
     FileKind.RECOVERY: 4096,
+    FileKind.DNS_PROFILE: 2048,
 }
 _PUBLIC_KINDS: Final = frozenset({FileKind.CA, FileKind.CERTIFICATE})
 _ID: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}", re.ASCII)

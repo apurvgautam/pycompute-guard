@@ -20,7 +20,7 @@ from pycompute_guard import guard as guard_module
 from pycompute_guard._coordinator_protocol import Operation
 
 from test_engine import Fake, identity, until
-from test_shared_guard_lifecycle import Rpc, close_receipt, enroll
+from test_shared_guard_lifecycle import Rpc, close_receipt, enroll, nonce_of, register
 
 
 def settings() -> SharedConfig:
@@ -33,6 +33,59 @@ def settings() -> SharedConfig:
 
 def _unexpected(*args, **kwargs):
     raise AssertionError("Unexpected provisioning")
+
+
+def _hostname_settings() -> SharedConfig:
+    return replace(settings(), acquire_url="https://coordinator.example:8743",
+                   observe_url="https://coordinator.example:8744",
+                   settlement_url="https://coordinator.example:8745",
+                   dns_profile_file="/private/guard/profile.json")
+
+
+@pytest.mark.asyncio
+async def test_hostname_guard_rejects_more_than_one_configured_worker(monkeypatch):
+    from pycompute_guard import _coordinator_dns_profile
+
+    monkeypatch.setattr(_coordinator_dns_profile, "claim_dns_profile", _unexpected)
+    guard = ComputeGuard(GuardConfig(max_workers=2), shared=_hostname_settings())
+    backend = Fake()
+    monkeypatch.setattr(guard, "_executor", backend)
+    with pytest.raises(ConfigurationError, match="one configured worker"):
+        await guard.start()
+    assert guard.state == "closed" and backend.report is None
+
+
+@pytest.mark.asyncio
+async def test_hostname_guard_refuses_authenticated_multilane_before_readiness_and_closes(monkeypatch):
+    from pycompute_guard import _coordinator_dns_profile
+
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    profile = object()
+    rpc = Rpc()
+    monkeypatch.setattr(_coordinator_dns_profile, "claim_dns_profile", lambda config: (profile, read_fd))
+
+    def provision(config, *, dns_profile):
+        assert dns_profile is profile
+        return rpc.factory(config)
+
+    monkeypatch.setattr(guard_module, "_provision_shared_rpc", provision)
+    guard = ComputeGuard(GuardConfig(max_workers=1), shared=_hostname_settings())
+    backend = Fake()
+    monkeypatch.setattr(guard, "_executor", backend)
+    starting = asyncio.create_task(guard.start())
+    attempt = await register(rpc)
+    nonce = nonce_of(attempt)
+    attempt.registration("ACTIVE", 1, nonce, lanes=2)
+    closure = await close_receipt(guard, rpc, nonce)
+    assert guard._shared is None and rpc.pins == [] and not backend.submissions
+    os.fstat(read_fd)
+    closure.registration("CLOSED", 1, nonce, lanes=2)
+    with pytest.raises(ConfigurationError, match="one authenticated lane"):
+        await asyncio.wait_for(starting, 5)
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+    assert guard.state == "closed"
 
 
 def test_public_config_and_construction_are_pure(monkeypatch):

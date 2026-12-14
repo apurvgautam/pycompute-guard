@@ -14,6 +14,9 @@ PyPI publication is deferred.
 - Optional `shared` (HTTPX) and `coordinator` (h11 and HTTPX) extras; no
   transport dependency in the base package. Authenticated, CA-verified HTTPS
   with separate acquisition, observation and settlement origins.
+- Hostname origins are limited to one container Guard in the approved mixed
+  Docker/NSS profile, with one local worker and one authenticated enrollment
+  lane. Other application and operator origins use numeric IPv4.
 - Durable single-coordinator SQLite ledger, explicit bootstrap/serve and
   scoped status/projects/fence/recover commands. Ambiguous grants stay charged;
   loss of connectivity does not enable standalone work or automatic

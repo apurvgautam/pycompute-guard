@@ -1,6 +1,7 @@
 """Fail closed on incorrect identity, modes, mount visibility or mount access."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import stat
@@ -24,13 +25,19 @@ def verify() -> None:
             or stat.S_IMODE(info.st_mode) != 0o700
             or not os.statvfs(enrollment).f_flag & os.ST_RDONLY):
         raise ValueError("enrollment directory ownership/mode/read-only mismatch")
-    if {p.name for p in enrollment.iterdir()} != FILES[role]:
+    actual = {p.name for p in enrollment.iterdir()}
+    profile = role == "app" and "dns-profile.json" in actual
+    if actual != (FILES[role] | {"dns-profile.json"} if profile else FILES[role]):
         raise ValueError("unexpected enrollment file set")
     for path in enrollment.iterdir():
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise ValueError("enrollment file ownership/mode/type mismatch")
+    if profile:
+        config = json.loads((enrollment / "shared.json").read_text())
+        if not isinstance(config, dict) or config.get("dns_profile_file") != "/enrollment/dns-profile.json":
+            raise ValueError("DNS profile is not referenced by the Guard enrollment")
     ledger = Path("/ledger")
     if role == "coordinator":
         info = ledger.lstat()

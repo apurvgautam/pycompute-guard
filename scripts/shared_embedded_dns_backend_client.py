@@ -52,14 +52,16 @@ def isolated():
     require(not Path('/var/run/docker.sock').exists(), 'Unexpected Docker socket')
 
 
-def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLACEHOLDERS):
+def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLACEHOLDERS,
+            max_pending=1):
     preflight()
     if plans is None:
         plans = {'accepted32': (32, False), 'refused33': (33, False),
                  'hold1': (1, True), 'hold2': (1, True)}
     require(not Path('/enrollment').exists() and not Path('/ledger').exists(),
             'Backend must receive no coordinator data')
-    pending = None
+    require(max_pending in (1, 2), 'Invalid delayed-answer fixture bound')
+    pending = {}
     seen = set()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(('0.0.0.0', 53))
@@ -85,15 +87,14 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
                 samples += 1
                 for name, value in sample.items():
                     peaks[name] = max(peaks[name], value)
-                if pending is not None:
-                    plan_id, response, peer, until = pending
+                for plan_id, (response, peer, until) in tuple(pending.items()):
                     require(time.monotonic() < until, 'Bounded delayed answer expired')
                     if (CONTROL / f'{plan_id}.release').exists():
                         sending = time.monotonic()
                         udp.sendto(response, peer)
                         observe('sent', plan_id, 1, peer, sending)
                         publish(CONTROL / f'{plan_id}.sent.json', {'when': sending})
-                        pending = None
+                        del pending[plan_id]
                 try:
                     wire, peer = udp.recvfrom(1232)
                 except TimeoutError:
@@ -124,14 +125,15 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
                 flags = 0x8180 if count else 0x8183
                 response = struct.pack('!6H', ident, flags, 1, count, 0, 1) + QUESTION + records + opt
                 if held:
-                    require(pending is None, 'More than one backend query was held')
-                    pending = plan_id, response, peer, time.monotonic() + 4.5
+                    require(len(pending) < max_pending and count == 1,
+                            'Backend pending query bound exceeded')
+                    pending[plan_id] = (response, peer, time.monotonic() + 4.5)
                     publish(CONTROL / f'{plan_id}.pending.json', {'when': time.monotonic()})
                 else:
                     sending = time.monotonic()
                     udp.sendto(response, peer)
                     observe('sent', plan_id, count, peer, sending)
-            require(pending is None and seen == plans.keys(),
+            require(not pending and seen == plans.keys(),
                     'Backend did not finish the exact scenario')
             recovered = snapshot()
             require(all(recovered[key] == peaks[key] == baseline[key] for key in ('threads', 'fds', 'sockets')),
@@ -144,7 +146,7 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
 
 
 class AttemptTrace:
-    def __init__(self, ip, *, decoys=PLACEHOLDERS):
+    def __init__(self, ip, *, decoys=PLACEHOLDERS, max_active=3):
         self.ip = ip
         self.decoys = tuple(decoys)
         self.records = []
@@ -153,6 +155,7 @@ class AttemptTrace:
         self.samples = []
         self.active = 0
         self.peak_active = 0
+        self.max_active = max_active
 
     def sample(self):
         self.samples.append(snapshot())
@@ -187,7 +190,7 @@ class AttemptTrace:
             self.records.append(record)
             self.active += 1
             self.peak_active = max(self.peak_active, self.active)
-            require(len(self.records) <= 128 and self.active <= 3, 'RPC observation exceeded bound')
+            require(len(self.records) <= 128 and self.active <= self.max_active, 'RPC observation exceeded bound')
             try:
                 return await run(attempt)
             finally:
@@ -196,7 +199,8 @@ class AttemptTrace:
                 record['outcome'] = outcome.kind.value if outcome else None
                 record['cleanup_joined'] = attempt.cleanup_joined
                 if outcome and isinstance(outcome.reply, Result):
-                    record['receipt'] = {key: outcome.reply.fields[key] for key in ('state', 'reason', 'origin')
+                    record['receipt'] = {key: outcome.reply.fields[key]
+                                         for key in ('state', 'reason', 'origin', 'status', 'lanes')
                                          if key in outcome.reply.fields}
                 self.current.reset(token)
 

@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from threading import Event
 from time import monotonic, monotonic_ns
 
-from ._coordinator_config import CoordinatorConfig, parse_coordinator_config
+from ._coordinator_config import CoordinatorConfig, parse_coordinator_config, require_public_dns_enrollment
 from ._coordinator_dispatch import AuthenticatedRequest, DispatchAdmission
 from ._coordinator_files import (
     CredentialEnrollment, FileKind, Principal, ProtectedFilePolicy,
@@ -155,7 +155,7 @@ def _cleanup(mailbox: _Mailbox, transport: CoordinatorTransport) -> None:
 
 def run_coordinator_service(
     config_file: str, policy: ProtectedFilePolicy, *, stop: Event, ready: Event,
-    trace: CoordinatorTrace | None = None,
+    trace: CoordinatorTrace | None = None, enforce_dns_profile: bool = False,
 ) -> None:
     """Run one private foreground service using protected existing state.
 
@@ -172,6 +172,12 @@ def run_coordinator_service(
     config = parse_coordinator_config(load_protected_file(
         config_file, FileKind.CONFIG, policy,
     ).data)
+    if enforce_dns_profile:
+        require_public_dns_enrollment(config)
+        if config.dns_slot_id is not None:
+            from ._coordinator_dns_profile import verify_dns_coordinator
+
+            verify_dns_coordinator(serving=True)
     registry = load_principal_registry(_enrollments(config), policy)
     context = build_server_tls_context(
         config.transport.tls_cert_file, config.transport.tls_key_file, policy, policy,

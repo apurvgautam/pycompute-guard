@@ -14,7 +14,7 @@ from time import monotonic_ns
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from ._coordinator_config import CoordinatorConfig
+from ._coordinator_config import CoordinatorConfig, hostname_part
 from ._coordinator_files import Principal, PrincipalRegistry
 from ._coordinator_http import FramedRequest
 from ._coordinator_protocol import (
@@ -102,6 +102,7 @@ class DispatchAdmission:
             raise ConfigurationError("Invalid dispatch enrollment")
         self._registry = registry
         self._domain_id = config.domain_id
+        self._dns_slot_id = config.dns_slot_id
         self._slots = MappingProxyType(slots)
         self._authorities = MappingProxyType({
             Listener.ACQUIRE: frozenset(config.transport.acquire_authorities),
@@ -177,6 +178,10 @@ class DispatchAdmission:
         principal = self._registry.authenticate(framed.authorization)
         if principal is None:
             raise WireError(ErrorCode.UNAUTHENTICATED)
+        if self._dns_slot_id is not None and (
+            (hostname_part(framed.authority) is not None) != (principal.slot_id == self._dns_slot_id)
+        ):
+            raise WireError(ErrorCode.DENIED)
         authorize_route(framed.operation, Role.ADMIN if principal.is_admin else Role.SLOT)
         request = parse_request(framed.operation, framed.body)
         self._check_scope(principal, request)

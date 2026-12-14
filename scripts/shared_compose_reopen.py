@@ -12,17 +12,16 @@ import argparse
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import time
 
 if __package__:
-    from .shared_deployment_smoke import EXAMPLE, SLOT_STATUS, environment, require, run
-    from .shared_dns_guard_deployment import Client, DnsComposeSmoke, compose_preflight
+    from .shared_deployment_smoke import ComposeSmoke, SLOT_STATUS, environment, require, run
+    from .shared_dns_guard_deployment import Client, compose_preflight
     from .shared_dns_hybrid import cleanup_on_signal
 else:
-    from shared_deployment_smoke import EXAMPLE, SLOT_STATUS, environment, require, run
-    from shared_dns_guard_deployment import Client, DnsComposeSmoke, compose_preflight
+    from shared_deployment_smoke import ComposeSmoke, SLOT_STATUS, environment, require, run
+    from shared_dns_guard_deployment import Client, compose_preflight
     from shared_dns_hybrid import cleanup_on_signal
 
 
@@ -34,11 +33,11 @@ def source_command() -> str:
             'os.umask(0o077); root=Path("/tmp/guard-witness"); root.mkdir(mode=0o700); '
             f'files={files!r}; [(root / name).write_text(body) for name,body in files.items()]; '
             'os.execv(sys.executable, [sys.executable, "-u", str(root / "shared_compose_reopen_client.py"), '
-            '"/enrollment/shared.json", str(root), sys.argv[1]])')
+            '"/enrollment/shared.json", str(root), *sys.argv[1:]])')
 
 
 class ReopenClient(Client):
-    def __init__(self, smoke: DnsComposeSmoke, label: str, parent: Path, *, role: str):
+    def __init__(self, smoke: ComposeSmoke, label: str, parent: Path, *, role: str):
         self.smoke, self.label, self.native = smoke, label, False
         self.service = f'app-{label}'
         self.root = parent / f'client-{label}'
@@ -46,8 +45,10 @@ class ReopenClient(Client):
         self.log = self.root / 'events.jsonl'
         self.index = 0
         self.events = []
+        require(smoke.numeric_address is not None, 'Numeric coordinator must be provisioned first')
         self.container = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-reopen-{label}',
-                                      self.service, 'python', '-u', '-c', source_command(), role)
+                                      self.service, 'python', '-u', '-c', source_command(), role,
+                                      smoke.numeric_address)
         smoke.settings(self.container, self.service)
 
 
@@ -123,8 +124,8 @@ def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
             'restart': restart_evidence}
 
 
-def exercise(smoke: DnsComposeSmoke, parent: Path) -> dict:
-    run(sys.executable, str(EXAMPLE / 'provision.py'), str(smoke.root))
+def exercise(smoke: ComposeSmoke, parent: Path) -> dict:
+    smoke.provision_numeric()
     smoke.compose('config', '--quiet')
     require(not list((smoke.root / 'state').iterdir()), 'Expected a new empty protected state directory')
     smoke.compose_started = True
@@ -180,7 +181,7 @@ def main():
     environment(args.machine)
     compose_preflight()
     parent = Path(tempfile.mkdtemp(prefix='.pcg-compose-reopen-', dir=Path.home())).resolve()
-    smoke = DnsComposeSmoke(parent)
+    smoke = ComposeSmoke(parent)
     with cleanup_on_signal(smoke, parent):
         with args.report.open('x') as evidence:
             smoke.build(args.machine, args.wheelhouse)

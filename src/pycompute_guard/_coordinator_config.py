@@ -102,6 +102,16 @@ def normalize_origin(value: object) -> str:
     return origin
 
 
+def hostname_part(authority: str) -> str | None:
+    """Return the DNS name from an already canonical authority or origin."""
+    host = authority.removeprefix("https://").rsplit(":", 1)[0]
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return host
+    return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class SharedConfig:
     acquire_url: str
@@ -112,6 +122,7 @@ class SharedConfig:
     slot_id: str
     ca_file: str = field(repr=False)
     credential_file: str = field(repr=False)
+    dns_profile_file: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         origins = tuple(normalize_origin(value) for value in (
@@ -128,6 +139,11 @@ class SharedConfig:
         validate_path(self.credential_file)
         if self.ca_file == self.credential_file:
             raise ConfigurationError("CA and credential paths must differ")
+        if self.dns_profile_file is not None:
+            validate_path(self.dns_profile_file)
+            if (self.dns_profile_file in (self.ca_file, self.credential_file)
+                    or hostname_part(origins[0]) is None):
+                raise ConfigurationError("Invalid shared DNS profile path")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -227,6 +243,7 @@ class CoordinatorConfig:
     admin: AdminConfig
     transport: TransportConfig
     global_queue_limit: int = 128
+    dns_slot_id: str | None = None
 
     def __post_init__(self) -> None:
         _integer(self.schema_version, "Schema version", 1, 1)
@@ -254,6 +271,38 @@ class CoordinatorConfig:
                 paths.add(slot.credential_file)
         object.__setattr__(self, "projects", tuple(sorted(
             self.projects, key=lambda project: project.id)))
+        if self.dns_slot_id is not None:
+            validate_id(self.dns_slot_id)
+            designated = [slot for project in self.projects for slot in project.slots
+                          if slot.id == self.dns_slot_id]
+            if len(designated) != 1 or designated[0].lanes != 1:
+                raise ConfigurationError("Expected one DNS enrollment with exactly one lane")
+            if (self.transport.bind_host != "0.0.0.0" or
+                    (self.transport.acquire_port, self.transport.observe_port,
+                     self.transport.settlement_port) != (8743, 8744, 8745)):
+                raise ConfigurationError("Invalid mixed DNS coordinator listener profile")
+            names = []
+            for kind in ("acquire", "observe", "settlement"):
+                port = getattr(self.transport, kind + "_port")
+                authorities = getattr(self.transport, kind + "_authorities")
+                dns_authorities = [value for value in authorities if hostname_part(value) is not None]
+                if (len(authorities) != 2 or len(dns_authorities) != 1
+                        or f"127.0.0.1:{port}" not in authorities
+                        or not dns_authorities[0].endswith(f":{port}")):
+                    raise ConfigurationError("Expected one DNS name and numeric loopback per listener")
+                names.append(hostname_part(dns_authorities[0]))
+            if len(set(names)) != 1 or any(name is None or "." not in name for name in names):
+                raise ConfigurationError("Expected one qualified coordinator DNS hostname")
+
+
+def require_public_dns_enrollment(config: CoordinatorConfig) -> None:
+    if config.dns_slot_id is None and any(
+        hostname_part(authority) is not None for authority in (
+            *config.transport.acquire_authorities, *config.transport.observe_authorities,
+            *config.transport.settlement_authorities,
+        )
+    ):
+        raise ConfigurationError("Hostname authorities require the single-lane mixed DNS enrollment")
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -380,7 +429,7 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
     obj = _object(
         decoded,
         {"schema_version", "domain_id", "state_dir", "global_limit", "projects", "admin", "transport"},
-        {"global_queue_limit"},
+        {"global_queue_limit", "dns_slot_id"},
     )
     global_limit = _integer(obj["global_limit"], "Global limit", 1, 16384)
     return CoordinatorConfig(
@@ -392,6 +441,7 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
         projects=tuple(_parse_project(project, global_limit) for project in _array(obj["projects"], 16)),
         admin=_parse_admin(obj["admin"]),
         transport=_parse_transport(obj["transport"]),
+        dns_slot_id=None if obj.get("dns_slot_id") is None else validate_id(obj["dns_slot_id"]),
     )
 
 
@@ -399,7 +449,7 @@ def semantic_digest(config: CoordinatorConfig) -> str:
     """Stable SHA-256 of admission/identity policy, not file or TLS settings."""
     if type(config) is not CoordinatorConfig:
         raise ConfigurationError("Invalid coordinator configuration")
-    policy = {
+    policy: dict[str, object] = {
         "schema_version": config.schema_version,
         "state_contract_version": STATE_CONTRACT_VERSION,
         "domain_id": config.domain_id,
@@ -416,6 +466,8 @@ def semantic_digest(config: CoordinatorConfig) -> str:
             for project in config.projects
         ],
     }
+    if config.dns_slot_id is not None:
+        policy["dns_slot_id"] = config.dns_slot_id
     encoded = json.dumps(policy, sort_keys=True, ensure_ascii=False,
                          separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

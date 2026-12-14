@@ -13,7 +13,7 @@ from threading import Lock
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, TypeVar, cast
 
-from ._coordinator_config import SharedConfig
+from ._coordinator_config import SharedConfig, hostname_part
 from ._executor import Executor, LauncherMismatch, Outcome
 from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._trace import _GuardTrace, _TraceKey
@@ -26,6 +26,7 @@ from .errors import (
 from .resources import ResourceReport
 
 if TYPE_CHECKING:
+    from ._coordinator_dns_profile import _DnsProfile
     from ._coordinator_protocol import Result
     from ._shared_registration import RegistrationLifecycle
     from ._shared_registration_driver import _RegistrationDriver
@@ -40,7 +41,7 @@ class _MissingSharedDependency(ImportError):
     """The optional shared extra was explicitly requested but is absent."""
 
 
-def _provision_shared_rpc(config: SharedConfig) -> _GuardRpc:
+def _provision_shared_rpc(config: SharedConfig, *, dns_profile: _DnsProfile | None = None) -> _GuardRpc:
     """Provision the explicitly requested Linux shared path at startup."""
     if sys.platform != "linux":
         raise ConfigurationError("Shared coordinator mode requires Linux")
@@ -62,7 +63,7 @@ def _provision_shared_rpc(config: SharedConfig) -> _GuardRpc:
     # Both files must be owned by the receiving service; root and that
     # service UID are the only acceptable parent directory owners.
     policy = ProtectedFilePolicy(uid, tuple(sorted({0, uid})))
-    return _SharedRpc(CoordinatorClient.from_shared_config(config, policy))
+    return _SharedRpc(CoordinatorClient.from_shared_config(config, policy, dns_profile=dns_profile))
 
 
 class ComputeGuard:
@@ -95,6 +96,7 @@ class ComputeGuard:
         self._shared: _SharedSession | None = None
         self._shared_config: SharedConfig | None = None
         self._shared_rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None
+        self._dns_profile_lock: int | None = None
         self._registration_driver: _RegistrationDriver | None = None
         self._registration_close_requested = False
         self._ever_admitted = False
@@ -342,9 +344,17 @@ class ComputeGuard:
                 from ._shared_registration_driver import _RegistrationDriver
 
                 config = self._shared_config
-                factory = (self._shared_rpc_factory if self._shared_rpc_factory is not None
-                           else _provision_shared_rpc)
-                rpc = factory(config)
+                if self._shared_rpc_factory is not None:
+                    rpc = self._shared_rpc_factory(config)
+                elif hostname_part(config.acquire_url) is not None:
+                    if self._config.max_workers != 1:
+                        raise ConfigurationError("Hostname Guard requires exactly one configured worker")
+                    from ._coordinator_dns_profile import claim_dns_profile
+
+                    profile, self._dns_profile_lock = claim_dns_profile(config)
+                    rpc = _provision_shared_rpc(config, dns_profile=profile)
+                else:
+                    rpc = _provision_shared_rpc(config)
                 registration = RegistrationLifecycle(
                     domain_id=config.domain_id, project_id=config.project_id,
                     slot_id=config.slot_id, boot_nonce=token_hex(16),
@@ -374,6 +384,8 @@ class ComputeGuard:
                     # Never attach or pin on a merely received/late reply.
                     identity = driver.registration.identity
                     assert identity is not None
+                    if self._dns_profile_lock is not None and (self._slots != 1 or identity.lanes != 1):
+                        raise ConfigurationError("Hostname Guard requires one worker and one authenticated lane")
                     rpc.set_lanes(identity.lanes)
                     self._shared = _SharedSession(self, driver.registration, receipt, rpc, driver)
                     self._shared_event("session_attached")
@@ -1003,6 +1015,11 @@ class ComputeGuard:
             self._state = "failed"
             self._event("state")
             raise ShutdownError("Shared registration closure could not be confirmed")
+        if self._dns_profile_lock is not None:
+            # Retain ownership on any unproven shutdown above. Only the
+            # established retirement and CLOSE path releases the manifest.
+            fd, self._dns_profile_lock = self._dns_profile_lock, None
+            os.close(fd)
         self._state = "closed"
         self._event("state")
 

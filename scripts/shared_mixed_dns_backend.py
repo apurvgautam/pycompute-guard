@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import suppress
+from dataclasses import replace
 import ipaddress
 from importlib.metadata import version
 from itertools import islice
@@ -34,9 +35,11 @@ else:
 
 WAVES = {'hold1': 'deadline', 'hold2': 'cancel', 'hold3': 'cancel'}
 PLANS = {'refused': (0, False), 'accepted32': (32, False), 'refused33': (33, False),
-         **dict.fromkeys(WAVES, (1, True))}
+         'lifecycle': (1, True), **dict.fromkeys(WAVES, (1, True))}
 PREFIX = ['start', 'lookup-enter', 'lookup-return', 'join']
 EXCHANGE = ['send', 'connect', 'tls']
+PROFILE_ENGINE_VERSION = '28.0.4'
+PROFILE_BASE_DIGEST = 'sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
 
 
 def ordinary_bridge(address, network, gateway):
@@ -91,7 +94,7 @@ def serve_owned_peer(address, network, gateway):
     require(ipaddress.IPv4Address(peer) in ipaddress.IPv4Network(network) and peer not in (address, gateway),
             'Expected the prevalidated Guard source address on the owned bridge')
     decoys = bridge_decoys(network, address, peer, enrolled['occupied'])
-    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer, decoys=decoys)
+    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer, decoys=decoys, max_pending=2)
 
 
 def guard_for(file, slot, host):
@@ -109,12 +112,12 @@ def bounded(peak, ready):
         require(peak[key] <= ready[key] + allowance, 'Unexpected sampled Guard resource peak')
 
 
-async def native_guard(config_file, control):
+async def native_guard(config_file, control, *, require_daemon_fds=False, read_dockerd_fds_with_sudo=False):
     from .shared_dns_guard_client import Observe, closed_fd_evidence, fd_targets, until, work
     from .shared_docker_dns_accounting import DockerDaemonCensus
 
     guard = guard_for(config_file, 'a', '127.0.0.1')
-    census = DockerDaemonCensus()
+    census = DockerDaemonCensus(require_fds=require_daemon_fds, read_fds_with_sudo=read_dockerd_fds_with_sudo)
     trace = Observe('127.0.0.1', '127.0.0.1')
     proc = Path(f'/proc/{os.getpid()}')
     baseline = fd_targets(proc)
@@ -126,11 +129,13 @@ async def native_guard(config_file, control):
             session = guard._shared
             ready = trace.sample()
             ready_fds = fd_targets(proc)
-            census.sample('idle')
             pids = set(guard._workers)
             require(len(pids) == 1, 'Expected one owned native worker')
             settlements = {}
             try:
+                await until(lambda: (control / 'dns-idle.json').is_file(), seconds=15)
+                census.sample('idle')
+                publish(control / 'daemon-idle.json', {})
                 for wave in WAVES:
                     await until(lambda: (control / f'{wave}.start.json').is_file(), seconds=15)
                     offset = len(trace.records)
@@ -181,7 +186,7 @@ async def native_guard(config_file, control):
 
 
 async def dns_guard(address, decoys, upstream):
-    from pycompute_guard import UnavailableError
+    from pycompute_guard import ComputeGuard, ConfigurationError, GuardConfig, UnavailableError
     from pycompute_guard._coordinator_protocol import Operation
     from shared_dns_guard_client import closed_fd_evidence, fd_targets, until, work
     from shared_docker_dns_accounting import NamespaceCensus
@@ -195,7 +200,7 @@ async def dns_guard(address, decoys, upstream):
     guard = guard_for(Path('/enrollment/shared.json'), 'b', HOST)
     work_dir = Path('/tmp/guard-work')
     work_dir.mkdir(mode=0o700)
-    trace = AttemptTrace(address, decoys=decoys)
+    trace = AttemptTrace(address, decoys=decoys, max_active=2)
     proc = Path(f'/proc/{os.getpid()}')
     baseline = fd_targets(proc)
     tasks = {}
@@ -203,6 +208,19 @@ async def dns_guard(address, decoys, upstream):
     cardinality = {}
     waves = []
     drained_threads = set()
+    profile_refusals = []
+
+    async def refuse_profile(name, candidate):
+        offset = len(trace.records)
+        try:
+            await candidate.start()
+        except ConfigurationError:
+            require(candidate.state == 'closed' and len(trace.records) == offset,
+                    'Profile refusal was not finalized before resolver work')
+        else:
+            await candidate.close()
+            raise RuntimeError('Out-of-profile Guard passed startup')
+        profile_refusals.append(name)
 
     def kernel_tasks():
         return {entry.name for entry in (proc / 'task').iterdir()}
@@ -258,7 +276,13 @@ async def dns_guard(address, decoys, upstream):
 
     async with asyncio.timeout(55):
         with trace.observe():
+            config = guard._shared_config
+            require(config is not None, 'Expected the real provisioned DNS Guard')
+            await refuse_profile('missing-profile', ComputeGuard(
+                GuardConfig(max_workers=1), shared=replace(config, dns_profile_file=None)))
+            await refuse_profile('excess-workers', ComputeGuard(GuardConfig(max_workers=2), shared=config))
             await guard.start()
+            await refuse_profile('duplicate-profile', ComputeGuard(GuardConfig(max_workers=1), shared=config))
             session = guard._shared
             transport = session.rpc._client
             await until(lambda: session.gate and not session.claims and not transport._active, seconds=10)
@@ -273,6 +297,8 @@ async def dns_guard(address, decoys, upstream):
             ready_fds = fd_targets(proc)
             trace.samples.append(ready)
             census.sample('idle')
+            publish(CONTROL / 'dns-idle.json', {})
+            await until(lambda: (CONTROL / 'daemon-idle.json').is_file(), seconds=10)
             sampler = asyncio.create_task(trace.sample_until_cancelled())
             try:
                 for name in ('refused', 'accepted32', 'refused33'):
@@ -314,6 +340,10 @@ async def dns_guard(address, decoys, upstream):
                     require(stages(blocked) == PREFIX[:2] and len(session.claims) == 1
                             and pending['threads'] > ready['threads'] and pending['sockets'] > ready['sockets'],
                             'Actual reservation, libc helper or backend socket missing')
+                    if wave == 'hold1':
+                        # The owner's real reconciliation STATUS starts when this
+                        # acquisition expires, while its physical reservation lives.
+                        publish(PLAN, ['lifecycle', *PLANS['lifecycle']])
                     cancellations = []
                     if mode == 'deadline':
                         await unavailable(blocked_task)
@@ -336,15 +366,42 @@ async def dns_guard(address, decoys, upstream):
                             and not attempt.cleanup_joined and transport._active.get(1) is attempt
                             and len(session.claims) == 1, 'Logical end released its physical reservation')
                     logical_at = time.monotonic()
+                    if wave == 'hold1':
+                        await until(lambda: (CONTROL / 'lifecycle.pending.json').is_file(), seconds=2)
+                        lifecycle = trace.one(offset, Operation.REGISTRATION_STATUS.value, None)
+                        lifecycle_attempt = transport._active[None]
+                        require(set(transport._active) == {1, None}
+                                and lifecycle_attempt is not attempt and not lifecycle_attempt.cleanup_joined
+                                and not attempt.cleanup_joined and stages(lifecycle) == PREFIX[:2],
+                                'The owner did not hold independent lane and lifecycle reservations')
+                        census.sample('overlap-hold1')
+                        peak_overlap = snapshot()
+                        require(peak_overlap['threads'] == ready['threads'] + 2
+                                and peak_overlap['sockets'] == ready['sockets'] + 2,
+                                'Expected two physical resolver helpers and two Guard DNS sockets')
+                        trace.samples.append(peak_overlap)
                     publish(CONTROL / f'{wave}.logical.json', {'when': logical_at})
                     await until(lambda: (CONTROL / f'{wave}.native-settled.json').is_file(), seconds=2)
                     require(not attempt.cleanup_joined and transport._active.get(1) is attempt
                             and not (CONTROL / f'{wave}.sent.json').exists(),
                             'DNS hold ended before native settlement')
                     release_at = time.monotonic()
+                    if wave == 'hold1':
+                        require(transport._active.get(None) is lifecycle_attempt
+                                and not lifecycle_attempt.cleanup_joined
+                                and not (CONTROL / 'lifecycle.sent.json').exists(),
+                                'Lifecycle ownership ended before native settlement')
+                        (CONTROL / 'lifecycle.release').touch(exist_ok=False)
                     (CONTROL / f'{wave}.release').touch(exist_ok=False)
                     drained_sample = await drained()
                     census.sample(f'drained-{wave}')
+                    if wave == 'hold1':
+                        require(lifecycle_attempt.cleanup_joined and lifecycle['outcome'] == 'REPLY'
+                                and stages(lifecycle) == PREFIX + EXCHANGE
+                                and lifecycle['receipt'] == {'status': 'ACTIVE', 'lanes': 1},
+                                'Current-incarnation STATUS did not join with verified ACTIVE enrollment')
+                        overlap = {'attempt': lifecycle['attempt'], 'release_at': release_at,
+                                   'resources': peak_overlap}
                     predecessor = session.lanes[0].history.prior
                     require(attempt.cleanup_joined and blocked['rows'] == 1 and stages(blocked) == PREFIX
                             and blocked['events'][2][1] >= release_at
@@ -370,6 +427,7 @@ async def dns_guard(address, decoys, upstream):
                     await sampler
                 for wave in WAVES:
                     (CONTROL / f'{wave}.release').touch()
+                (CONTROL / 'lifecycle.release').touch()
                 for name, task in tasks.items():
                     if not task.done():
                         (work_dir / (name + '.release')).touch()
@@ -385,6 +443,8 @@ async def dns_guard(address, decoys, upstream):
     bounded(peak, ready)
     publish(CONTROL / 'dns-report.json', {'ready': ready, 'peak': peak, 'samples': trace.samples,
             'records': trace.records, 'cardinality': cardinality, 'waves': waves, 'fresh_attempt': fresh['attempt'],
+            'lifecycle_overlap': overlap, 'peak_active_rpc_attempts': trace.peak_active,
+            'profile_refusals_before_resolver': profile_refusals,
             'workers_reaped': sorted(pids), 'namespace_resolver': census.report(),
             'httpx': version('httpx'),
             'known_close_residual': closed_fd_evidence(proc, baseline, ready_fds, fd_targets(proc))})
@@ -427,24 +487,41 @@ def reconcile(control, peer):
 
     for plan, index in dns['cardinality'].items():
         backend_exchange(plan, dns['records'][index])
+    overlap = dns['lifecycle_overlap']
+    lifecycle = dns['records'][overlap['attempt']]
+    lifecycle_query, lifecycle_answer = backend_exchange('lifecycle', lifecycle)
+    require(dns['peak_active_rpc_attempts'] == 2 and lifecycle['lane'] is None,
+            'Expected the lifecycle and work-lane reservations to reach their exact joint bound')
     for wave in dns['waves']:
         name = wave['wave']
         held = dns['records'][wave['attempt']]
         query, answer = backend_exchange(name, held)
         settled = native['settlements'][name]
         active = load(f'{name}.native-active')['when']
-        namespace = dns['namespace_resolver']['samples'][f'pending-{name}']
+        namespaces = dns['namespace_resolver']['samples']
+        namespace = namespaces[f'pending-{name}']
         forwarder, = namespace['forwarded']
         require(forwarder['local'] == [query['peer'], query['peer_port']],
                 'Held Docker forwarder socket did not match the backend packet')
         daemon = native['docker_daemon'].get('samples', {})
         pending_daemon = daemon.get(f'pending-{name}', {})
         drained_daemon = daemon.get(f'drained-{name}', {})
+        owned_forwarders = [forwarder]
+        if name == 'hold1':
+            combined = namespaces['overlap-hold1']
+            require(query['when'] < lifecycle_query['when'] <= combined['when']
+                    < settled['when'] < overlap['release_at'] < lifecycle_answer['when'] < lifecycle['events'][3][1]
+                    and lifecycle_query['when'] < answer['when'],
+                    'Work and lifecycle were not physically held before independent settlement')
+            require({tuple(item['local']) for item in combined['forwarded']} ==
+                    {(query['peer'], query['peer_port']), (lifecycle_query['peer'], lifecycle_query['peer_port'])},
+                    'Joint resolver forwarders did not match the two actual upstream peers')
+            owned_forwarders = combined['forwarded']
         if pending_daemon.get('fd_access') == 'read':
-            require({sock['inode'] for sock in (*namespace['listeners'], forwarder)}
+            require({sock['inode'] for sock in (*namespace['listeners'], *owned_forwarders)}
                     <= set(pending_daemon['socket_inodes']), 'Expected Docker daemon socket ownership')
         if drained_daemon.get('fd_access') == 'read':
-            require(forwarder['inode'] not in drained_daemon['socket_inodes'],
+            require(not ({item['inode'] for item in owned_forwarders} & set(drained_daemon['socket_inodes'])),
                     'Held forwarder socket remained in the Docker daemon descriptor table')
         require(stages(held) == PREFIX and active < query['when'] < wave['logical_at']
                 < settled['when'] < wave['release_at'] < answer['when'] < held['events'][2][1]
@@ -461,8 +538,8 @@ def reconcile(control, peer):
     return {'native': native, 'dns': dns, 'backend': upstream}
 
 
-def run_host(wheelhouse, report, mark):
-    from .shared_deployment_smoke import EXAMPLE, SLOT_STATUS, run
+def run_host(wheelhouse, report, mark, *, require_daemon_fds=False, read_dockerd_fds_with_sudo=False):
+    from .shared_deployment_smoke import BASE_IMAGE, EXAMPLE, SLOT_STATUS, run
     from .shared_dns_compose import address_of
     from .shared_dns_guard_deployment import GuardHybridSmoke
     from .shared_dns_hybrid import (check_compose_topology, check_dns_search, check_membership,
@@ -471,6 +548,13 @@ def run_host(wheelhouse, report, mark):
 
     mark('preflight')
     preflight()
+    engine = run('docker', 'version', '--format', '{{.Server.Version}}', capture=True).stdout.strip()
+    require(engine == PROFILE_ENGINE_VERSION, 'Docker server is outside the verified mixed profile')
+    manifest = json.loads(run('docker', 'image', 'inspect', BASE_IMAGE, '--format', '{{json .RepoDigests}}',
+                              capture=True).stdout)
+    require(any(item.partition('@')[2] == PROFILE_BASE_DIGEST for item in (manifest or [])),
+            'Docker base image manifest is outside the verified mixed profile')
+    print(f'Mixed DNS host profile Docker {engine}, base manifest {PROFILE_BASE_DIGEST}', flush=True)
     require(wheelhouse.is_dir(), 'An existing offline wheelhouse is required')
 
     class Smoke(GuardHybridSmoke):
@@ -505,6 +589,23 @@ def run_host(wheelhouse, report, mark):
             require(actual == expected, 'Unexpected fixture receiving mounts')
             return endpoint, address_of(value, self.network_name, coordinator=False)
 
+        def status(self, *extra, check=True):
+            files = self.root / 'operator'
+            config = json.loads((files / 'observe.json').read_text())
+            args = [sys.executable, '-m', 'pycompute_guard', 'coordinator', 'status',
+                    '--observe-url', config['observe_url'], '--domain-id', config['domain_id'],
+                    '--ca-file', str(files / 'ca.pem'), '--credential-file', str(files / 'admin.token'), '--json']
+            if extra:
+                require(len(extra) == 4 and extra[:3] == ('python', '-c', SLOT_STATUS)
+                        and extra[3] in {'slot-a', 'slot-b'}, 'Unexpected mixed fixture status arguments')
+                args.extend(('--slot-id', extra[3]))
+            result = run(*args, timeout=30, capture=True, check=check)
+            if result.returncode:
+                return None
+            envelope = json.loads(result.stdout)
+            require(envelope['status'] == 'ok', 'Unexpected mixed fixture status response')
+            return envelope['result']
+
         def cleanup(self):
             try:
                 for child, role in self.children.items():
@@ -524,20 +625,27 @@ def run_host(wheelhouse, report, mark):
     def exercise(smoke):
         mark('provision')
         run(sys.executable, str(EXAMPLE / 'provision.py'), str(smoke.root))
-        issue_leaf(smoke.root, ('DNS:coordinator', f'DNS:{HOST}', 'IP:127.0.0.1'))
+        issue_leaf(smoke.root, (f'DNS:{HOST}', 'IP:127.0.0.1'))
         config_file = smoke.root / 'coordinator/config.json'
         config = json.loads(config_file.read_text())
+        config['dns_slot_id'] = 'slot-b'
         for service, host in (('app-a', '127.0.0.1'), ('app-b', HOST)):
             app_file = smoke.root / service / 'shared.json'
             app = json.loads(app_file.read_text())
             for listener, port in PORTS.items():
-                config['transport'][listener + '_authorities'].append(f'{host}:{port}')
+                config['transport'][listener + '_authorities'] = [f'127.0.0.1:{port}', f'{HOST}:{port}']
                 app[listener + '_url'] = f'https://{host}:{port}'
             if service == 'app-a':
                 app.update(ca_file=str(app_file.parent / 'ca.pem'),
                            credential_file=str(app_file.parent / 'slot.token'))
+            else:
+                app['dns_profile_file'] = '/enrollment/dns-profile.json'
             app_file.write_text(json.dumps(app) + '\n')
         config_file.write_text(json.dumps(config) + '\n')
+        observe_file = smoke.root / 'operator' / 'observe.json'
+        observe = json.loads(observe_file.read_text())
+        observe['observe_url'] = f"https://127.0.0.1:{PORTS['observe']}"
+        observe_file.write_text(json.dumps(observe) + '\n')
         model = json.loads(smoke.override.read_text())
         control_mount = {'type': 'bind', 'source': str(smoke.control), 'target': '/controls',
                          'bind': {'create_host_path': False}}
@@ -573,9 +681,14 @@ def run_host(wheelhouse, report, mark):
         model['services']['app-b']['dns'] = [upstream_ip]
         smoke.override.write_text(json.dumps(model))
         mark('clients')
+        native_flags = []
+        if require_daemon_fds:
+            native_flags.append('--require-daemon-fds')
+        if read_dockerd_fds_with_sudo:
+            native_flags.append('--read-dockerd-fds-with-sudo')
         with smoke.native_log.open('x') as native_log:
             smoke.native = subprocess.Popen([sys.executable, '-m', 'scripts.shared_mixed_dns_backend',
-                '--native', str(smoke.root / 'app-a/shared.json'), str(smoke.control)],
+                '--native', str(smoke.root / 'app-a/shared.json'), str(smoke.control), *native_flags],
                 stdin=subprocess.DEVNULL, stdout=native_log, stderr=subprocess.STDOUT, start_new_session=True)
         participant = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-guard',
                                    'app-b', 'python', '-u', '-c', container_source(), '--dns', *args)
@@ -584,6 +697,13 @@ def run_host(wheelhouse, report, mark):
         require(set(smoke.net()['Containers']) == {coordinator, backend_id, participant_id},
                 'Unexpected active bridge peers')
         require(peer not in (upstream_ip, address, subnet['Gateway']), 'Unexpected DNS participant identity')
+        wait_for_marker(smoke.control / 'dns-profile-waiting.json',
+                        healthy=lambda: smoke.state(participant)['Running'])
+        profile_file = smoke.root / 'app-b' / 'dns-profile.json'
+        publish(profile_file, {'schema_version': 1, 'profile': 'mixed-docker-nss-v1',
+                               'domain_id': config['domain_id'], 'project_id': 'project-b',
+                               'slot_id': 'slot-b', 'hostname': HOST, 'bridge_subnet': subnet['Subnet'],
+                               'bridge_gateway': subnet['Gateway']})
         enrolled = {'address': peer, 'occupied': [address, upstream_ip, subnet['Gateway']],
                     'upstream': upstream_ip}
         bridge_decoys(subnet['Subnet'], address, peer, enrolled['occupied'])
@@ -619,7 +739,8 @@ def run_host(wheelhouse, report, mark):
             smoke.build('x86_64', wheelhouse)
             result = exercise(smoke)
             mark('cleanup')
-        json.dump({**result, 'fixture_cleanup': True}, stream, indent=2)
+        json.dump({**result, 'fixture_cleanup': True, 'engine_version': engine,
+                   'base_manifest': PROFILE_BASE_DIGEST}, stream, indent=2)
         stream.write('\n')
     mark('pass')
     print('Native numeric settlement during a real hybrid embedded-DNS backend stall PASS')
@@ -632,25 +753,40 @@ def main():
             serve_owned_peer(address, network, gateway)
         else:
             ordinary_bridge(address, network, gateway)
+            require(not Path('/enrollment/dns-profile.json').exists(), 'Expected fresh profile issuance')
+            publish(CONTROL / 'dns-profile-waiting.json', {})
             wait_for_marker(CONTROL / 'dns-ready.json')
             enrolled = json.loads((CONTROL / 'dns-ready.json').read_text())
             decoys = bridge_decoys(network, address, enrolled['address'], enrolled['occupied'])
             asyncio.run(dns_guard(address, decoys, enrolled['upstream']))
         return
-    if len(sys.argv) == 4 and sys.argv[1] == '--native':
-        asyncio.run(native_guard(Path(sys.argv[2]), Path(sys.argv[3])))
+    if len(sys.argv) >= 4 and sys.argv[1] == '--native':
+        parser = argparse.ArgumentParser(description='Private native participant for the DNS witness')
+        parser.add_argument('config', type=Path)
+        parser.add_argument('control', type=Path)
+        parser.add_argument('--require-daemon-fds', action='store_true')
+        parser.add_argument('--read-dockerd-fds-with-sudo', action='store_true')
+        args = parser.parse_args(sys.argv[2:])
+        asyncio.run(native_guard(args.config, args.control, require_daemon_fds=args.require_daemon_fds,
+                                 read_dockerd_fds_with_sudo=args.read_dockerd_fds_with_sudo))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wheelhouse', required=True, type=Path)
     parser.add_argument('--report', required=True, type=Path)
     parser.add_argument('--diagnostics', type=Path)
+    parser.add_argument('--require-daemon-fds', action='store_true')
+    parser.add_argument('--read-dockerd-fds-with-sudo', action='store_true')
     args = parser.parse_args()
+    if args.read_dockerd_fds_with_sudo and not args.require_daemon_fds:
+        parser.error('--read-dockerd-fds-with-sudo requires --require-daemon-fds')
     os.umask(0o077)
+    options = {'require_daemon_fds': args.require_daemon_fds,
+               'read_dockerd_fds_with_sudo': args.read_dockerd_fds_with_sudo}
     if args.diagnostics:
         with args.diagnostics.open('x') as log:
-            run_host(args.wheelhouse, args.report, lambda stage: print(stage, file=log, flush=True))
+            run_host(args.wheelhouse, args.report, lambda stage: print(stage, file=log, flush=True), **options)
     else:
-        run_host(args.wheelhouse, args.report, lambda stage: None)
+        run_host(args.wheelhouse, args.report, lambda stage: None, **options)
 
 
 if __name__ == '__main__':

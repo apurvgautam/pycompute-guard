@@ -534,7 +534,10 @@ sorted identity arrays). Not just file bytes/order,
 local CPU observations or transport reachability. Do not store tokens,
 private keys or their raw file contents in ledger or diagnostics;
 principal-to-file provisioning identity is controlled separately
-under operator custody. Transport/address/TLS changes and credential
+under operator custody. Include the configured `dns_slot_id` for the
+[approved hostname profile](09-shared-functional-release-scope.md#hostname-origins).
+Omit this digest member for numeric-only deployments to preserve their
+existing digest. Transport/address/TLS changes and credential
 rotation require controlled maintenance, not dynamic budget mutation;
 no runtime credential mutation command. Revocation replaces the secret
 under operator custody during maintenance stop, invalidating the old

@@ -9,7 +9,7 @@ import re
 import sys
 from typing import TYPE_CHECKING
 
-from ._coordinator_config import normalize_origin, validate_domain_id, validate_path
+from ._coordinator_config import hostname_part, normalize_origin, validate_domain_id, validate_path
 from ._coordinator_files import (
     FileKind, ProtectedFilePolicy, _effective_uid, load_credential, load_protected_file,
 )
@@ -113,6 +113,8 @@ def _execute(command: str, args: argparse.Namespace) -> tuple[Result | None, str
     origin = normalize_origin(args.observe_url if operation in (
         Operation.STATUS, Operation.PROJECTS,
     ) else args.settlement_url)
+    if hostname_part(origin) is not None:
+        raise ConfigurationError("Remote coordinator commands require a numeric IPv4 origin")
     domain_id = validate_domain_id(args.domain_id)
     ca_file = validate_path(args.ca_file)
     credential_file = validate_path(args.credential_file)

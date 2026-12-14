@@ -141,8 +141,10 @@ not links or shared paths between receivers.
 Both apps and the operator use the **same exact gateway IP** in their HTTPS
 origins (default ports 8743 acquire, 8744 observe, 8745 settlement). The
 server certificate has this IP SAN, and the coordinator is bound only to that
-address with exact per-listener authorities. There is no DNS/proxy or
-wildcard/public listener. The script checks actual native listening sockets.
+address with exact per-listener authorities. The script checks actual native
+listening sockets. The [approved hostname profile](../../docs/shared.md#approved-hostname-profile)
+is a separate deployment with a container coordinator and native loopback
+publications.
 It creates/starts the container with `--pull never`, no published ports,
 no arbitrary host mounts, read-only root filesystem, dropped capabilities,
 no-new-privileges, private cgroup and IPC namespaces, and small temporary

@@ -108,6 +108,10 @@ walkthroughs are provided for [two native Linux apps](examples/shared_native/REA
 The functional shared scope is one trusted Linux host and budget domain,
 one coordinator and one application process per enrolled slot, in the
 provided native Linux, Compose or native/container hybrid topologies.
+Use numeric IPv4 origins except for the single container Guard in the
+[approved mixed Docker/NSS profile](docs/shared.md#approved-hostname-profile).
+That Guard has one local worker and one authenticated enrollment lane. Its
+native peer and the operator use numeric IPv4 origins.
 These examples are not production certification. No hard OS resource
 enforcement, reference benchmark performance, optimality, multi-host
 coordination or multi-server-worker support is claimed.

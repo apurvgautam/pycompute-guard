@@ -23,7 +23,7 @@ Linux container image `python:3.12-slim`. Keep the fixture and wheelhouse outsid
 the checkout. The fixture server and clients require actual Linux semantics; a
 Docker Desktop Linux VM can exercise the example but does not certify native
 Linux storage or networking. For a real deployment, independently validate
-storage, containment, mounts and ownership, DNS/network isolation and host
+storage, containment, mounts and ownership, network isolation and host
 capacity; reserve at least 256 MiB exclusively for coordinator state.
 
 From the repository root, in one shell, choose unique names and create a new
@@ -56,17 +56,25 @@ image and dependencies separately for use beyond this example.
 
 ## Fresh offline enrollment and explicit bootstrap
 
+Choose an unused private IPv4 `/28` subnet for the disposable project. The
+example below uses `172.30.240.0/28` and gives the coordinator `172.30.240.2`.
+Inspect existing networks and host routes before choosing the subnet.
+
 ```sh
-pcg() { docker compose -f examples/shared_compose/compose.yaml "$@"; }
-python3 examples/shared_compose/provision.py "$PCG_EXAMPLE_DIR"
+export PCG_EXAMPLE_SUBNET="172.30.240.0/28"
+python3 examples/shared_compose/provision.py "$PCG_EXAMPLE_DIR" --subnet "$PCG_EXAMPLE_SUBNET"
+pcg() { docker compose -f examples/shared_compose/compose.yaml -f "$PCG_EXAMPLE_DIR/network.json" "$@"; }
 pcg config --quiet
 ```
 
 The provisioner requires a **new** absolute canonical directory under a
 caller-owned parent not writable by group/other; it refuses any existing
 directory, including an incomplete previous attempt. It creates a fresh random
-domain ID, three different 256-bit bearer tokens, a seven-day synthetic CA and a
-server leaf with DNS SAN `coordinator`, plus per-receiver copies of the files.
+domain ID, three different 256-bit bearer tokens, a seven-day synthetic CA, and
+a server leaf with the coordinator's IPv4 address as an IP SAN. It also writes
+per-receiver copies of the files and a project-local Compose network override.
+Use both Compose files for every command so the bridge and coordinator address
+match the provisioned TLS identity.
 It neither opens a listener nor initializes state. It does not print credentials.
 The CA signing key is not mounted and is unlinked after signing (not a promise of
 secure erasure). Never reuse this disposable CA or credentials for another domain.
@@ -132,9 +140,10 @@ pcg logs app-a app-b
 
 The operator wrapper calls the public `coordinator status` and `projects` CLI
 commands with an explicit domain, observe origin, CA and protected credential
-file. The HTTPS clients verify the CA and the peer's DNS SAN against
-`https://coordinator:8743`, `:8744`, and `:8745` for distinct acquire,
-observe and settlement listeners. There's no insecure TLS fallback, host
+file. The HTTPS clients verify the CA and the peer's IP SAN at the provisioned
+address. With the subnet above, the origins are `https://172.30.240.2:8743`,
+`https://172.30.240.2:8744`, and `https://172.30.240.2:8745` for distinct
+acquire, observe and settlement listeners. There's no insecure TLS fallback, host
 port mapping, passing tokens in arguments/environment, or application admin
 access. The server binds IPv4 wildcard **inside** this internal network only.
 
@@ -184,7 +193,7 @@ image if no longer needed. No broad Docker pruning or deletion is needed.
 
 ## Example smoke scope
 
-The example was exercised on Docker Desktop's Linux ARM64 VM, using a locally
+An earlier Compose configuration with a DNS origin was exercised on Docker Desktop's Linux ARM64 VM, using a locally
 available Python image and offline dependency wheelhouse. The observed
 synthetic run completed both app containers (two worker results each),
 reported `G=1` with `active=1, queued=1` during competition, drained to
@@ -192,3 +201,5 @@ zero active/queued/uncertain, and verified the internal bridge and non-root
 read-only enrollment mounts. This is a finite Compose smoke, not a native
 Linux x86 reference run, performance result, Docker Desktop storage durability
 certification, hybrid deployment test, or proof of failure recovery.
+The release walkthrough uses the numeric IP configuration above. Hostname
+origins are limited to the [separate mixed Docker/NSS profile](../../docs/shared.md#approved-hostname-profile).

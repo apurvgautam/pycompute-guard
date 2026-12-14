@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
@@ -23,8 +24,15 @@ def write_json(path: Path, value: object) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="NEW absolute directory, outside the source checkout")
+    parser.add_argument("--subnet", type=IPv4Network, default=IPv4Network("172.30.240.0/28"),
+                        help="Unused private IPv4 /28 for the isolated bridge")
     args = parser.parse_args()
     root = args.directory
+    subnet = args.subnet
+    private = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+    if subnet.prefixlen != 28 or not any(subnet.subnet_of(network) for network in private):
+        parser.error("choose an unused RFC 1918 IPv4 /28")
+    address = str(subnet.network_address + 2)
     if os.geteuid() == 0 or not root.is_absolute() or root != root.resolve():
         parser.error("run as a non-root caller with a canonical absolute path")
     parent = root.parent.stat()
@@ -38,6 +46,10 @@ def main() -> None:
     # mkdir(exist_ok=False) is intentional: never adopt, overwrite, or remove
     # an existing directory, even after incomplete provisioning.
     root.mkdir(mode=0o700)
+    write_json(root / "network.json", {
+        "services": {"coordinator": {"networks": {"budget": {"ipv4_address": address}}}},
+        "networks": {"budget": {"ipam": {"config": [{"subnet": str(subnet)}]}}},
+    })
     for name in ("coordinator", "state", "app-a", "app-b", "operator", "offline-ca"):
         (root / name).mkdir(mode=0o700)
     ca = root / "offline-ca"
@@ -56,9 +68,10 @@ def main() -> None:
     openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "req.cnf",
             "-subj", "/CN=Synthetic Compose Coordinator", "-keyout", "server.key",
             "-out", "server.csr")
-    write(ca / "leaf.ext",
-          b"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
-          b"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:coordinator\n")
+    write(ca / "leaf.ext", (
+        "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+        f"extendedKeyUsage=serverAuth\nsubjectAltName=IP:{address}\n"
+    ).encode("ascii"))
     openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-set_serial", "1", "-days", "7", "-extfile", "leaf.ext", "-out", "server.pem")
     for filename in ("server.key", "server.pem"):
@@ -68,7 +81,7 @@ def main() -> None:
     (ca / "ca.key").unlink()
 
     domain = secrets.token_hex(16)
-    urls = {key + "_url": f"https://coordinator:{port}"
+    urls = {key + "_url": f"https://{address}:{port}"
             for key, port in (("acquire", 8743), ("observe", 8744), ("settlement", 8745))}
     projects = []
     for letter in ("a", "b"):
@@ -97,8 +110,8 @@ def main() -> None:
         admin=dict(id="operator", credential_file="/enrollment/admin.token"),
         transport=dict(
             bind_host="0.0.0.0", acquire_port=8743, observe_port=8744, settlement_port=8745,
-            acquire_authorities=["coordinator:8743"], observe_authorities=["coordinator:8744"],
-            settlement_authorities=["coordinator:8745"],
+            acquire_authorities=[f"{address}:8743"], observe_authorities=[f"{address}:8744"],
+            settlement_authorities=[f"{address}:8745"],
             tls_cert_file="/enrollment/server.pem", tls_key_file="/enrollment/server.key",
         ),
     ))

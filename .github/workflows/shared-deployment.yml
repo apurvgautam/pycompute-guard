@@ -4,6 +4,11 @@ name: Shared deployment functional smoke (noncertifying)
 # the dedicated >=8 CPU Linux reference environment for P2-06 or containment.
 on:
   workflow_dispatch:
+    inputs:
+      read_dockerd_fds:
+        description: Run the authorized read-only Docker daemon FD probe on the disposable runner
+        type: boolean
+        default: false
   push:
   pull_request:
 
@@ -217,7 +222,9 @@ jobs:
           floor_wheels="$(mktemp -d "$HOME/.pcg-dns-floor-wheels-XXXXXXXX")"
           chmod 700 "$wheels" "$floor_wheels"
           printf 'WHEELHOUSE=%s\nDNS_FLOOR_WHEELHOUSE=%s\n' "$wheels" "$floor_wheels" >> "$GITHUB_ENV"
-          d pull python:3.12-slim
+          digest=sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          d pull "python@$digest"
+          d tag "python@$digest" python:3.12-slim
           test "$(d image inspect python:3.12-slim --format '{{.Os}} {{.Architecture}}')" = 'linux amd64'
           download() {
             d run --rm --pull never --user "$(id -u):$(id -g)" \
@@ -227,55 +234,6 @@ jobs:
           }
           download "$wheels" 'httpx>=0.28,<0.29'
           download "$floor_wheels" 'httpx==0.28.0'
-      - name: Build offline and exercise the disposable mixed witness
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          echo 'FUNCTIONAL WITNESS ONLY: not dedicated Linux reference, contention, recovery, performance or containment certification.'
-          # The script rechecks local engine mapping, owns its exact fixture
-          # lifecycle, and builds without network access using the wheelhouse.
-          # Never upload enrollment, ledger or private process logs.
-          python scripts/shared_dns_hybrid.py --wheelhouse "$WHEELHOUSE"
-      - name: Exercise actual public guards over the internal DNS bridge (noncertifying)
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          umask 077
-          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python -c 'from pathlib import Path; import pycompute_guard; assert not Path(pycompute_guard.__file__).resolve().is_relative_to(Path.cwd())'
-          evidence="$(mktemp -d "$HOME/.pcg-deployed-dns-compose-XXXXXXXX")"
-          chmod 700 "$evidence"
-          # Keep full subprocess diagnostics and evidence private, including on
-          # failure; only the fixed result below goes to hosted CI logs.
-          python scripts/shared_dns_guard_deployment.py compose --machine x86_64 \
-            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
-            > "$evidence/process.log" 2>&1
-          echo 'Public guard deployment Compose DNS contention/cancel/settlement witness PASS (noncertifying).'
-      - name: Exercise actual native and container public guards (noncertifying)
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          umask 077
-          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          evidence="$(mktemp -d "$HOME/.pcg-deployed-dns-hybrid-XXXXXXXX")"
-          chmod 700 "$evidence"
-          if python scripts/shared_dns_guard_deployment.py hybrid --machine x86_64 \
-            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" \
-            --diagnostics "$evidence/stages.txt" > "$evidence/process.log" 2>&1; then
-            echo 'Public guard deployment native-loopback/DNS contention/cancel/settlement witness PASS (noncertifying).'
-          else
-            result=$?
-            stage=$(tail -n 1 "$evidence/stages.txt" 2>/dev/null) || stage=unknown
-            case "$stage" in
-              preflight|build|provision|bootstrap|coordinator-ready|client-a-ready|client-b-ready|first-roles|second-roles|client-a-close|client-b-close|drain|cleanup) ;;
-              *) stage=unknown ;;
-            esac
-            printf 'Public guard deployment hybrid witness failed at stage %s.\n' "$stage"
-            exit "$result"
-          fi
       - name: Exercise an occupied public guard across a Compose restart (noncertifying)
         shell: bash
         timeout-minutes: 10
@@ -309,26 +267,21 @@ jobs:
             }
           python scripts/shared_c10_summary.py recovery compose "$evidence/report.jsonl"
           echo 'Internal Compose operator recovery after fixture retirement PASS (noncertifying).'
-      - name: Exercise a controlled embedded DNS backend with a two-lane Compose Guard
+      - name: Exercise restricted hybrid DNS profile on both HTTPX versions
         shell: bash
         timeout-minutes: 10
+        env:
+          PCG_DAEMON_FD_PROBE: ${{ inputs.read_dockerd_fds == true }}
         run: |
           umask 077
           unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          evidence="$(mktemp -d "$HOME/.pcg-embedded-compose-XXXXXXXX")"
-          python -m scripts.shared_embedded_dns_backend --machine x86_64 \
-            --wheelhouse "$WHEELHOUSE" --report "$evidence/report.json" > "$evidence/process.log" 2>&1
-          test -s "$evidence/report.json"
-          printf 'Two-lane protected Compose embedded DNS witness PASS. Private report SHA-256 %s\n' \
-            "$(sha256sum < "$evidence/report.json" | cut -d' ' -f1)"
-      - name: Exercise hybrid cardinality and repeated blocked DNS on both HTTPX versions
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          umask 077
-          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          probe_flags=()
+          summary_flags=()
+          if [ "$PCG_DAEMON_FD_PROBE" = true ]; then
+            probe_flags=(--require-daemon-fds --read-dockerd-fds-with-sudo)
+            summary_flags=(--require-daemon-fds)
+          fi
           for httpx_version in 0.28.0 0.28.1; do
             wheels="$WHEELHOUSE"
             if [ "$httpx_version" = 0.28.0 ]; then
@@ -341,8 +294,9 @@ jobs:
             "$runner" -c 'from importlib.metadata import version; import sys; assert version("httpx") == sys.argv[1]' "$httpx_version"
             if "$runner" -m scripts.shared_mixed_dns_backend --wheelhouse "$wheels" \
               --report "$evidence/report.json" --diagnostics "$evidence/stages.txt" \
+              "${probe_flags[@]}" \
               > "$evidence/process.log" 2>&1; then
-              "$runner" -m scripts.shared_f069_summary "$httpx_version" "$evidence/report.json"
+              "$runner" -m scripts.shared_f069_summary "$httpx_version" "$evidence/report.json" "${summary_flags[@]}"
               printf 'Mixed protected embedded DNS witness PASS on HTTPX %s.\n' "$httpx_version"
             else
               result=$?

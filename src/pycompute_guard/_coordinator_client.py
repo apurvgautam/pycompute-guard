@@ -28,6 +28,7 @@ from typing import cast
 from urllib.request import Request as CookieRequest
 
 from ._coordinator_config import SharedConfig, normalize_origin, validate_domain_id, validate_id
+from ._coordinator_dns_profile import _DnsProfile
 from ._coordinator_files import ProtectedFilePolicy, load_credential
 from ._coordinator_protocol import (
     ERROR_STATUS,
@@ -186,6 +187,7 @@ class _RpcTransportOwner:
         self._credential: bytes = credential
         self._domain_id: str = validate_domain_id(domain_id)
         self._active: dict[int | None, RpcAttempt] = {}
+        self._dns_profile: _DnsProfile | None = None
 
     def _new_attempt(
         self, request: Request, *, lanes: int | None = None,
@@ -241,16 +243,19 @@ class CoordinatorClient(_RpcTransportOwner):
         self._project_id = None if project_id is None else validate_id(project_id)
 
     @classmethod
-    def from_shared_config(cls, config: SharedConfig, policy: ProtectedFilePolicy) -> CoordinatorClient:
+    def from_shared_config(cls, config: SharedConfig, policy: ProtectedFilePolicy, *,
+                           dns_profile: _DnsProfile | None = None) -> CoordinatorClient:
         """Explicit provisioning step; not invoked by standalone guards."""
         context = build_client_tls_context(config.ca_file, policy)
         credential = load_credential(config.credential_file, policy)
-        return cls(
+        client = cls(
             acquire_url=config.acquire_url, observe_url=config.observe_url,
             settlement_url=config.settlement_url, ssl_context=context, credential=credential,
             role=Role.SLOT, domain_id=config.domain_id, slot_id=config.slot_id,
             project_id=config.project_id,
         )
+        client._dns_profile = dns_profile
+        return client
 
     def attempt(self, request: Request, *, lanes: int | None = None,
                 _trace_tap: _RpcTraceTap | None = None) -> RpcAttempt:
@@ -258,6 +263,10 @@ class CoordinatorClient(_RpcTransportOwner):
             request, role=self._role, domain_id=self._domain_id,
             slot_id=self._slot_id, lanes=lanes,
         )
+        if self._dns_profile is not None:
+            if lanes is not None and lanes != 1:
+                raise LifecycleError("The DNS enrollment must have exactly one lane")
+            self._dns_profile.verify_runtime()
         return self._new_attempt(request, lanes=lanes, trace_tap=_trace_tap)
 
     def _check_response(self, request: Request, result: Result, lanes: int | None) -> None:
@@ -401,6 +410,9 @@ class RpcAttempt:
                 if self._stopped():
                     return AttemptOutcome(AttemptKind.TIMEOUT)
                 if address is None:
+                    return AttemptOutcome(AttemptKind.UNAVAILABLE)
+                profile = self._owner._dns_profile
+                if profile is not None and not profile.allows_address(address):
                     return AttemptOutcome(AttemptKind.UNAVAILABLE)
                 destination = f"https://{address}:{port}"
                 extensions["sni_hostname"] = dns_host

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -14,21 +15,20 @@ from pycompute_guard._shared_rpc import _SharedRpc
 
 if __package__:
     from .shared_dns_guard_client import until, work
-    from .shared_dns_witness import embedded_dns_preflight, require
+    from .shared_dns_witness import require
 else:
     from shared_dns_guard_client import until, work
-    from shared_dns_witness import embedded_dns_preflight, require
+    from shared_dns_witness import require
 
 
-async def client(config_file: Path, root: Path, role: str) -> None:
-    embedded_dns_preflight()
+async def client(config_file: Path, root: Path, role: str, coordinator: str) -> None:
     config = SharedConfig(**json.loads(config_file.read_text()))
     require(role in {'holder', 'contender'}, 'Unexpected client role')
     label = 'a' if role == 'holder' else 'b'
     require(config.project_id == f'project-{label}' and config.slot_id == f'slot-{label}',
             'Unexpected fixture enrollment')
     require((config.acquire_url, config.observe_url, config.settlement_url) ==
-            tuple(f'https://coordinator:{port}' for port in (8743, 8744, 8745)),
+            tuple(f'https://{IPv4Address(coordinator)}:{port}' for port in (8743, 8744, 8745)),
             'Unexpected coordinator origins')
     await reopen(config, root, role)
 
@@ -137,4 +137,4 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
 
 
 if __name__ == '__main__':
-    asyncio.run(client(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))
+    asyncio.run(client(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]))

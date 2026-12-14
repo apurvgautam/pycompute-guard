@@ -210,6 +210,8 @@ def test_recovery_file_bounded_and_strict(body):
     ("status", {"limit": "9"}), ("projects", {"after": "-1"}),
     ("fence", {"slot_id": "slot", "generation": "0"}),
     ("status", {"observe_url": "not-a-provisioned-origin"}),
+    ("status", {"observe_url": "https://coordinator.example:8744"}),
+    ("recover", {"settlement_url": "https://coordinator.example:8745"}),
     ("status", {"ca_file": "relative"}),
 ])
 def test_invalid_local_values_preclude_file_or_network_use(provisioned, capsys, command, overrides):

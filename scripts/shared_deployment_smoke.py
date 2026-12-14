@@ -7,6 +7,7 @@ fixtures and uniquely named Docker resources are used. No recovery/reset occurs.
 from __future__ import annotations
 
 import argparse
+from ipaddress import IPv4Network, ip_network
 import json
 import os
 from pathlib import Path
@@ -125,10 +126,42 @@ class ComposeSmoke:
                         COMPOSE_PROJECT_NAME=self.project)
         self.compose_started = False
         self.image_built = False
+        self.numeric_address: str | None = None
+        self.network_id: str | None = None
 
     def compose(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        return run("docker", "compose", "--project-name", self.project,
-                   "-f", str(EXAMPLE / "compose.yaml"), *args, env=self.env, **kwargs)
+        command = ["docker", "compose", "--project-name", self.project, "-f", str(EXAMPLE / "compose.yaml")]
+        if self.numeric_address is not None:
+            command.extend(["-f", str(self.root / "network.json")])
+        return run(*command, *args, env=self.env, **kwargs)
+
+    def provision_numeric(self) -> None:
+        ids = run("docker", "network", "ls", "-q", capture=True).stdout.split()
+        networks = json.loads(run("docker", "network", "inspect", *ids, capture=True).stdout) if ids else []
+        used = [ip_network(item["Subnet"]) for net in networks for item in net["IPAM"]["Config"] or []
+                if "Subnet" in item]
+        if sys.platform == "linux" and shutil.which("ip"):
+            routes = json.loads(run("ip", "-j", "route", "show", "table", "all", capture=True).stdout)
+            used.extend(ip_network(row["dst"]) for row in routes if row.get("dst", "default") != "default")
+        options = list(IPv4Network("172.30.240.0/24").subnets(new_prefix=28))
+        offset = int(self.project[-2:], 16) % len(options)
+        for subnet in options[offset:] + options[:offset]:
+            if not any(subnet.overlaps(other) for other in used):
+                run(sys.executable, str(EXAMPLE / "provision.py"), str(self.root), "--subnet", str(subnet))
+                self.numeric_address = str(subnet.network_address + 2)
+                return
+        raise RuntimeError("No unused private subnet for the numeric Compose witness")
+
+    def net(self) -> dict:
+        name = f"{self.project}_budget"
+        network = json.loads(run("docker", "network", "inspect", name, capture=True).stdout)[0]
+        require(network["Internal"] and network["Driver"] == "bridge" and network["Scope"] == "local"
+                and network["Labels"]["com.docker.compose.project"] == self.project,
+                "Expected owned internal bridge")
+        if self.network_id is None:
+            self.network_id = network["Id"]
+        require(network["Id"] == self.network_id, "Unexpected network replacement")
+        return network
 
     def output(self, *args: str) -> str:
         return self.compose(*args, capture=True).stdout.strip()
@@ -161,6 +194,9 @@ class ComposeSmoke:
         require(actual == expected, f"Unexpected {service} mounts")
         require(set(value["NetworkSettings"]["Networks"]) == {f"{self.project}_budget"},
                 "Unexpected container network")
+        if service == "coordinator" and self.numeric_address is not None:
+            require(value["NetworkSettings"]["Networks"][f"{self.project}_budget"]["IPAddress"]
+                    == self.numeric_address, "Coordinator did not retain the provisioned numeric address")
         print(f"{service} receiving UID/mounts/internal network/no published ports verified", flush=True)
 
     def state(self, container: str) -> dict:
@@ -245,7 +281,7 @@ class ComposeSmoke:
         run("docker", "run", "--rm", "--network", "none", self.image, "python", "-m", "pip", "--disable-pip-version-check", "freeze")
 
     def exercise(self) -> None:
-        run(sys.executable, str(EXAMPLE / "provision.py"), str(self.root))
+        self.provision_numeric()
         self.compose("config", "--quiet")
         require(not list((self.root / "state").iterdir()), "New fixture ledger is not empty")
         self.compose_started = True
@@ -264,11 +300,7 @@ class ComposeSmoke:
         self.compose("up", "-d", "--no-deps", "coordinator")
         coordinator = self.container("coordinator")
         self.drained(startup=True)
-        network = json.loads(run("docker", "network", "inspect", f"{self.project}_budget",
-                                 capture=True).stdout)[0]
-        require(network["Internal"] and network["Driver"] == "bridge"
-                and network["Labels"]["com.docker.compose.project"] == self.project,
-                "Expected isolated project-local bridge")
+        self.net()
         self.settings(coordinator, "coordinator")
 
         observer = self.output("run", "-d", "--no-deps", "--name", f"{self.project}-observer",

@@ -4,7 +4,7 @@ name: Shared correctness repetitions (noncertifying)
 # processes. It does not certify containment or dedicated-host performance.
 on:
   push:
-    branches: [main]
+    branches: [main, phase2-evidence/v020]
     paths:
       - '.github/workflows/shared-correctness-repetitions.yml'
       - 'pyproject.toml'

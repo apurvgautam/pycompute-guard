@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -103,6 +103,36 @@ def _assert_error(dispatch: DispatchAdmission, code: ErrorCode, operation: Opera
         _admit(dispatch, operation, principal, **fields)
     assert result.value.code == code
     assert str(result.value) == code.value
+
+
+def test_designated_dns_slot_is_authorized_only_at_hostname_authorities():
+    config = _config()
+    transport = replace(
+        config.transport, bind_host="0.0.0.0",
+        acquire_authorities=(_AUTHORITY[Listener.ACQUIRE], "127.0.0.1:8743"),
+        observe_authorities=(_AUTHORITY[Listener.OBSERVE], "127.0.0.1:8744"),
+        settlement_authorities=(_AUTHORITY[Listener.SETTLEMENT], "127.0.0.1:8745"),
+    )
+    with pytest.raises(ConfigurationError):
+        replace(config, transport=transport, dns_slot_id="slot2")
+    with pytest.raises(ConfigurationError):
+        replace(config, dns_slot_id="slot1")  # No numeric authority for admin/peer.
+    unqualified = replace(transport,
+        acquire_authorities=("coordinator:8743", "127.0.0.1:8743"),
+        observe_authorities=("coordinator:8744", "127.0.0.1:8744"),
+        settlement_authorities=("coordinator:8745", "127.0.0.1:8745"),
+    )
+    with pytest.raises(ConfigurationError, match="qualified coordinator DNS hostname"):
+        replace(config, transport=unqualified, dns_slot_id="slot1")
+    limited = replace(config, transport=transport, dns_slot_id="slot1")
+    dispatch = DispatchAdmission(limited, PrincipalRegistry(tuple(_TOKENS.items())))
+    status = Operation.REGISTRATION_STATUS
+    assert _admit(dispatch, status).principal == _SLOT1
+    _assert_error(dispatch, ErrorCode.DENIED, status, _SLOT2)
+    _assert_error(dispatch, ErrorCode.DENIED, Operation.STATUS, _ADMIN)
+    _assert_error(dispatch, ErrorCode.DENIED, status, _SLOT1, authority="127.0.0.1:8744")
+    assert _admit(dispatch, status, _SLOT2, authority="127.0.0.1:8744").principal == _SLOT2
+    assert _admit(dispatch, Operation.STATUS, _ADMIN, authority="127.0.0.1:8744").principal == _ADMIN
 
 
 @pytest.mark.parametrize("operation", list(Operation))

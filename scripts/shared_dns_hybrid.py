@@ -1,4 +1,4 @@
-"""Opt-in finite mixed numeric-loopback/embedded-DNS witness on native Linux.
+"""Historical private mixed numeric-loopback/embedded-DNS witness.
 
 Requires existing local base image, approved compatible wheelhouse, installed
 same-candidate coordinator extra and authorized disposable isolated host.
@@ -8,6 +8,9 @@ No external targets, no pull, no host network/firewall/route edits. Actual DNS,
 numeric TCP and verified TLS are observed in two retained client processes.
 This is sequential private-client RPC, not real worker/guard contention,
 resolver-stall, maximum-lane, hostile-peer reachability or performance proof.
+The fixture below preserves the earlier DNS endpoints for evidence replay on
+their recorded source revision. The current public profile uses
+shared_mixed_dns_backend.py with one DNS Guard and numeric administration.
 """
 from __future__ import annotations
 
@@ -101,13 +104,21 @@ def provision(root: Path) -> None:
     config = json.loads(config_file.read_text())
     native_file = root / "app-a/shared.json"
     native = json.loads(native_file.read_text())
+    dns_file = root / "app-b/shared.json"
+    dns = json.loads(dns_file.read_text())
+    observe_file = root / "operator/observe.json"
+    observe = json.loads(observe_file.read_text())
     for listener, port in zip(("acquire", "observe", "settlement"), PORTS):
         config["transport"][listener + "_authorities"] = [f"coordinator:{port}", f"127.0.0.1:{port}"]
         native[listener + "_url"] = f"https://127.0.0.1:{port}"
+        dns[listener + "_url"] = f"https://coordinator:{port}"
+    observe["observe_url"] = f"https://coordinator:{PORTS[1]}"
     for key, filename in (("ca_file", "ca.pem"), ("credential_file", "slot.token")):
         native[key] = str(native_file.parent / filename)
     config_file.write_text(json.dumps(config, indent=2) + "\n")
     native_file.write_text(json.dumps(native, indent=2) + "\n")
+    dns_file.write_text(json.dumps(dns, indent=2) + "\n")
+    observe_file.write_text(json.dumps(observe, indent=2) + "\n")
     require(not list((root / "state").iterdir()), "Expected new empty ledger")
 
 

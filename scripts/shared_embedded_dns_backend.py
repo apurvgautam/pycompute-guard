@@ -81,7 +81,7 @@ def configure(root: Path):
 
 def source_command():
     files = {name: Path(__file__).with_name(name).read_text() for name in
-             ('shared_embedded_dns_backend_client.py', 'shared_dns_guard_client.py', 'shared_dns_witness.py')}
+             ('shared_embedded_dns_backend_client.py', 'shared_dns_guard_client.py', 'shared_dns_witness.py', 'shared_docker_dns_accounting.py')}
     return ('import os,sys; from pathlib import Path; '
             'os.umask(0o077); root=Path("/tmp/embedded-witness"); root.mkdir(mode=0o700); '
             f'files={files!r}; [(root / name).write_text(body) for name, body in files.items()]; '
@@ -146,7 +146,7 @@ class Smoke(DnsComposeSmoke):
                                                     'target': '/controls', 'bind': {'create_host_path': False}}])
         self.override.write_text(json.dumps(model))
         guard = self.output('run', '-d', '--no-deps', '--name', f'{self.project}-backend-guard',
-                            'app-a', 'python', '-u', '-c', source_command(), 'guard', address)
+                            'app-a', 'python', '-u', '-c', source_command(), 'guard', address, dns)
         self.children[guard] = 'guard'
         data = self.inspect(guard)
         expected = {'/enrollment': (str(self.root / 'app-a'), False, 'bind'),
@@ -195,6 +195,10 @@ def reconcile(guard, backend, guard_ip):
             'Backend answer counts did not match real libc results')
     for wave in guard['waves']:
         held = guard['records'][wave['attempt']]
+        upstream_query, = [row for row in requests if row['plan'] == wave['name']]
+        forwarded, = guard['namespace_resolver']['samples'][f"pending-{wave['name']}"]['forwarded']
+        require(list(forwarded['local']) == [upstream_query['peer'], upstream_query['peer_port']],
+                'Observed forwarder did not match exact delivered UDP source')
         sibling = guard['records'][wave['sibling']]
         start, finished = (row['when'] for row in queries if row['plan'] == wave['name'])
         require(start < wave['logical_at'] < sibling['events'][-1][1]

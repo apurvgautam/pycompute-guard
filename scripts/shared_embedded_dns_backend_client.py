@@ -286,7 +286,10 @@ def stages(row):
     return [name for name, _ in row['events']]
 
 
-async def guard_trial(ip):
+async def guard_trial(ip, upstream):
+    from shared_docker_dns_accounting import NamespaceCensus
+
+    census = NamespaceCensus(upstream)
     from pycompute_guard import ComputeGuard, GuardConfig, SharedConfig, UnavailableError
     from pycompute_guard._coordinator_protocol import Operation
 
@@ -371,6 +374,7 @@ async def guard_trial(ip):
                 ready = snapshot()
                 trace.samples.append(ready)
                 ready_fds = fd_targets(proc)
+                census.sample('idle')
                 workers_ready = {pid: snapshot(Path(f'/proc/{pid}')) for pid in pids}
                 sampler = asyncio.create_task(trace.sample_until_cancelled())
 
@@ -415,6 +419,7 @@ async def guard_trial(ip):
                     require(stages(record) == prefix[:2] and len(session.claims) == 2,
                             'The backend did not hold an admitted independent lane')
                     pending = snapshot()
+                    census.sample(f'pending-{hold}')
                     trace.samples.append(pending)
                     require(pending['threads'] == ready['threads'] + 1
                             and pending['sockets'] >= ready['sockets'] + 1,
@@ -445,6 +450,7 @@ async def guard_trial(ip):
                     (CONTROL / f'{hold}.release').touch(exist_ok=False)
                     await until(lambda: attempt.cleanup_joined)
                     drained_sample = await drained()
+                    census.sample(f'drained-{hold}')
                     require(record['rows'] == 1 and stages(record) == prefix
                             and record['events'][2][1] >= release_at
                             and session.lanes[1].history.prior.state == 'CANCELLED'
@@ -497,15 +503,15 @@ async def guard_trial(ip):
             'records': trace.records, 'physical_joins': sum('join' in stages(row) for row in trace.records),
             'tcp_connects': sum('connect' in stages(row) for row in trace.records),
             'workers_reaped': sorted(pids), 'workers_ready': workers_ready, 'workers_drained': workers_drained,
-            'known_close_residual': residual, 'platform': platform.platform(), 'libc': platform.libc_ver(),
+            'known_close_residual': residual, 'namespace_resolver': census.report(), 'platform': platform.platform(), 'libc': platform.libc_ver(),
             'python': platform.python_version(), 'openssl': ssl.OPENSSL_VERSION,
             'dependencies': {name: version(name) for name in ('httpx', 'httpcore', 'anyio', 'h11')}})
 
 
 if __name__ == '__main__':
-    role, address = sys.argv[1:]
+    role, address, *extra = sys.argv[1:]
     if role == 'backend':
         backend(address)
     else:
         require(role == 'guard', 'Unexpected fixture role')
-        asyncio.run(guard_trial(address))
+        asyncio.run(guard_trial(address, *extra))

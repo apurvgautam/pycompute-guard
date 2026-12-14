@@ -427,3 +427,27 @@ def test_dataclass_runtime_types_are_strict_and_nested_config_frozen() -> None:
         SlotConfig(id="a", lanes=False, credential_file="/secret")
     with pytest.raises(FrozenInstanceError):
         config.projects[0].slots[0].lanes = 3  # type: ignore[misc]
+
+
+def test_pressure_changes_only_the_opt_in_semantic_digest() -> None:
+    original = _parse(_server())
+    pressure = {"minimum_limit": 1, "envelope": "/harness",
+                "participant_groups": ["/harness/b", "/harness/a"]}
+    enabled = _parse(_server() | {"pressure": pressure})
+    assert enabled.pressure is not None
+    assert enabled.pressure.participant_groups == ("/harness/a", "/harness/b")
+    reversed_groups = _parse(_server() | {"pressure": pressure | {"participant_groups": ["/harness/a", "/harness/b"]}})
+    assert semantic_digest(enabled) == semantic_digest(reversed_groups)
+    assert semantic_digest(enabled) != semantic_digest(original)
+    assert semantic_digest(_parse(_server() | {"pressure": None})) == semantic_digest(original)
+
+
+@pytest.mark.parametrize("override", [
+    {"minimum_limit": 0}, {"minimum_limit": 11}, {"minimum_limit": True},
+    {"envelope": "/"}, {"participant_groups": []}, {"participant_groups": ["/outside"]},
+    {"participant_groups": ["/harness/a", "/harness/a"]}, {"unknown": 1},
+])
+def test_invalid_pressure_configuration_is_rejected(override: dict[str, object]) -> None:
+    pressure = {"minimum_limit": 1, "envelope": "/harness", "participant_groups": ["/harness/a"]}
+    with pytest.raises(ConfigurationError):
+        _parse(_server() | {"pressure": pressure | override})

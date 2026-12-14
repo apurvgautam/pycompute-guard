@@ -8,6 +8,7 @@ of the work represented by any residual durable grants.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from pathlib import PurePosixPath
 from threading import Event
 from time import monotonic, monotonic_ns
 
@@ -25,6 +26,7 @@ from ._coordinator_tls import build_server_tls_context
 from ._coordinator_trace import CoordinatorTrace
 from ._coordinator_transport import CoordinatorTransport
 from ._coordinator_views import Readiness
+from ._memory_pressure import CgroupMemoryProbe, CgroupPressureMonitor
 from .errors import ConfigurationError, UnavailableError
 
 _TICK = 0.05
@@ -94,7 +96,7 @@ def _execute(
 
 def _serve(
     owner: CoordinatorOwner, transport: CoordinatorTransport, mailbox: _Mailbox,
-    stop: Event, ready: Event,
+    stop: Event, ready: Event, pressure: CgroupPressureMonitor | None = None,
 ) -> None:
     # Take at most one command before checking timers/faults/stop again,
     # including under continuously nonempty mailboxes. A stalled SQLite
@@ -104,7 +106,10 @@ def _serve(
     while not stop.is_set():
         _check_live(owner, transport)
         if monotonic() >= next_tick:
-            owner.tick()
+            if pressure is None:
+                owner.tick()
+            else:
+                owner.tick(pressure.latest())
             _check_live(owner, transport)
             next_tick = monotonic() + _TICK
             continue
@@ -190,6 +195,14 @@ def run_coordinator_service(
         store = stack.enter_context(open_store(config, policy))
         owner = CoordinatorOwner(store.connection, config, check_headroom=store.check_headroom,
                                  clock_ns=monotonic_ns, trace=trace)
+        pressure_monitor = None
+        if config.pressure is not None:
+            pressure_monitor = CgroupPressureMonitor(CgroupMemoryProbe(
+                PurePosixPath(config.pressure.envelope),
+                tuple(PurePosixPath(group) for group in config.pressure.participant_groups),
+            ))
+            stack.callback(pressure_monitor.close)
+            pressure_monitor.start()
         startup_cleanup_uncertain = False
         stop_cleanup_uncertain = False
         try:
@@ -209,7 +222,10 @@ def run_coordinator_service(
             _check_live(owner, transport)
             if not stop.is_set():
                 ready.set()
-            _serve(owner, transport, mailbox, stop, ready)
+            if pressure_monitor is None:
+                _serve(owner, transport, mailbox, stop, ready)
+            else:
+                _serve(owner, transport, mailbox, stop, ready, pressure_monitor)
         except ServiceCleanupError:
             stop_cleanup_uncertain = True
             raise

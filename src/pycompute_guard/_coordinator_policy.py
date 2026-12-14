@@ -85,7 +85,12 @@ class _Pass:
 
     def __init__(
         self, snapshot: LedgerSnapshot, now_ns: int, grant_trace_limit: int | None,
+        admission_limit: int | None,
     ) -> None:
+        hard_cap = snapshot.domain.global_limit
+        self.admission_limit = hard_cap if admission_limit is None else admission_limit
+        if type(self.admission_limit) is not int or not 0 <= self.admission_limit <= hard_cap:
+            raise LedgerError("Invalid effective admission limit")
         self.original = snapshot
         self.now_ns = now_ns
         self.rows = {_key(row): row for row in snapshot.lanes}
@@ -130,7 +135,7 @@ class _Pass:
         self.updates.append(row)
 
     def _capacity(self, project_id: str) -> bool:
-        return (self.total_grants < self.original.domain.global_limit
+        return (self.total_grants < self.admission_limit
                 and self.grants[project_id] < self.projects[project_id].cap)
 
     def _grant(self, row: LaneRow, token_index: int) -> None:
@@ -156,7 +161,7 @@ class _Pass:
         self.cursor = (token_index + 1) % len(self.ring)
 
     def promote(self) -> None:
-        while self.total_grants < self.original.domain.global_limit:
+        while self.total_grants < self.admission_limit:
             for offset in range(len(self.ring)):
                 index = (self.cursor + offset) % len(self.ring)
                 project_id = self.ring[index]
@@ -225,6 +230,7 @@ class _Pass:
 
 def schedule(
     snapshot: LedgerSnapshot, *, now_ns: int, grant_trace_limit: int | None = None,
+    admission_limit: int | None = None,
 ) -> SchedulingPlan:
     """Expire due queues and promote eligible FIFO heads in persisted rotation.
 
@@ -233,7 +239,7 @@ def schedule(
     own transition (but still in the same uncommitted owner transaction).
     """
     now = validate_clock_ns(now_ns)
-    policy = _Pass(snapshot, now, grant_trace_limit)
+    policy = _Pass(snapshot, now, grant_trace_limit, admission_limit)
     policy.promote()
     return policy.plan()
 
@@ -241,6 +247,7 @@ def schedule(
 def acquire(
     snapshot: LedgerSnapshot, *, slot_id: str, lane: int, seq: int,
     wait_ms: int, admitted_ns: int, now_ns: int, grant_trace_limit: int | None = None,
+    admission_limit: int | None = None,
 ) -> SchedulingPlan:
     """Plan a new ACTIVE acquisition, servicing all older eligible queues first.
 
@@ -264,7 +271,7 @@ def acquire(
             or not any(s.slot_id == slot_id and s.status == "ACTIVE" for s in snapshot.slots)):
         raise LedgerError("New acquisition precondition not met")
     candidate = replace(_transition(previous, "INITIAL"), seq=seq, wait_ms=wait_ms)
-    policy = _Pass(snapshot, now, grant_trace_limit)
+    policy = _Pass(snapshot, now, grant_trace_limit, admission_limit)
     policy.promote()
     policy.admit(candidate, now, deadline)
     return policy.plan()

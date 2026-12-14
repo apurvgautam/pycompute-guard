@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
+from pathlib import PurePosixPath
 from typing import cast
 
 from .errors import ConfigurationError
@@ -242,6 +243,24 @@ class TransportConfig:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PressureConfig:
+    minimum_limit: int
+    envelope: str = field(repr=False)
+    participant_groups: tuple[str, ...] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _integer(self.minimum_limit, "Minimum adaptive limit", 1, 16384)
+        envelope = PurePosixPath(validate_path(self.envelope))
+        if type(self.participant_groups) is not tuple or not 1 <= len(self.participant_groups) <= 256:
+            raise ConfigurationError("Invalid pressure participant groups")
+        groups = tuple(sorted(validate_path(group) for group in self.participant_groups))
+        if (len(set(groups)) != len(groups)
+                or any(not PurePosixPath(group).is_relative_to(envelope) for group in groups)):
+            raise ConfigurationError("Pressure participants must be distinct and inside the envelope")
+        object.__setattr__(self, "participant_groups", groups)
+
+
+@dataclass(frozen=True, kw_only=True)
 class CoordinatorConfig:
     schema_version: int
     domain_id: str
@@ -253,6 +272,7 @@ class CoordinatorConfig:
     global_queue_limit: int = 128
     dns_slot_id: str | None = None
     weighted_policy: bool = False
+    pressure: PressureConfig | None = None
 
     def __post_init__(self) -> None:
         _integer(self.schema_version, "Schema version", 1, 1)
@@ -271,6 +291,10 @@ class CoordinatorConfig:
             raise ConfigurationError("Invalid weighted policy setting")
         if self.weighted_policy and sum(p.weight for p in self.projects) > MAX_TOTAL_WEIGHT:
             raise ConfigurationError("Total project weight exceeds the weighted policy limit")
+        if self.pressure is not None and (
+            type(self.pressure) is not PressureConfig or self.pressure.minimum_limit > self.global_limit
+        ):
+            raise ConfigurationError("Invalid adaptive pressure configuration")
         slot_ids = {self.admin.id}
         paths = {self.admin.credential_file}
         for project in self.projects:
@@ -330,7 +354,7 @@ def require_public_dns_enrollment(config: CoordinatorConfig) -> None:
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    if len(pairs) > 10:
+    if len(pairs) > 11:
         raise ConfigurationError("Configuration object has too many fields")
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -454,12 +478,21 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
     obj = _object(
         decoded,
         {"schema_version", "domain_id", "state_dir", "global_limit", "projects", "admin", "transport"},
-        {"global_queue_limit", "dns_slot_id", "weighted_policy"},
+        {"global_queue_limit", "dns_slot_id", "weighted_policy", "pressure"},
     )
     global_limit = _integer(obj["global_limit"], "Global limit", 1, 16384)
     weighted_policy = obj.get("weighted_policy", False)
     if type(weighted_policy) is not bool:
         raise ConfigurationError("Invalid weighted policy setting")
+    raw_pressure = obj.get("pressure")
+    pressure = None
+    if raw_pressure is not None:
+        pressure_obj = _object(raw_pressure, {"minimum_limit", "envelope", "participant_groups"}, set())
+        pressure = PressureConfig(
+            minimum_limit=_integer(pressure_obj["minimum_limit"], "Minimum adaptive limit", 1, global_limit),
+            envelope=validate_path(pressure_obj["envelope"]),
+            participant_groups=tuple(validate_path(x) for x in _array(pressure_obj["participant_groups"], 256)),
+        )
     return CoordinatorConfig(
         schema_version=_integer(obj["schema_version"], "Schema version", 1, 1),
         domain_id=validate_domain_id(obj["domain_id"]),
@@ -471,6 +504,7 @@ def parse_coordinator_config(data: bytes) -> CoordinatorConfig:
         transport=_parse_transport(obj["transport"]),
         dns_slot_id=None if obj.get("dns_slot_id") is None else validate_id(obj["dns_slot_id"]),
         weighted_policy=weighted_policy,
+        pressure=pressure,
     )
 
 
@@ -502,6 +536,12 @@ def semantic_digest(config: CoordinatorConfig) -> str:
         policy["weighted_policy"] = True
     if config.dns_slot_id is not None:
         policy["dns_slot_id"] = config.dns_slot_id
+    if config.pressure is not None:
+        policy["pressure"] = {
+            "minimum_limit": config.pressure.minimum_limit,
+            "envelope": config.pressure.envelope,
+            "participant_groups": config.pressure.participant_groups,
+        }
     encoded = json.dumps(policy, sort_keys=True, ensure_ascii=False,
                          separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

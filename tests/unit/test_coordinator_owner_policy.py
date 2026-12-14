@@ -18,7 +18,7 @@ import sqlite3
 import pytest
 
 from pycompute_guard._coordinator_config import (
-    AdminConfig, CoordinatorConfig, ProjectConfig, SlotConfig, TransportConfig,
+    AdminConfig, CoordinatorConfig, PressureConfig, ProjectConfig, SlotConfig, TransportConfig,
 )
 from pycompute_guard._coordinator_dispatch import AuthenticatedRequest
 from pycompute_guard._coordinator_files import Principal
@@ -28,6 +28,7 @@ from pycompute_guard._coordinator_protocol import (
 )
 from pycompute_guard._coordinator_schema import bootstrap_ledger
 from pycompute_guard._coordinator_trace import CoordinatorTrace, WeightedTransactionTrace
+from pycompute_guard._memory_pressure import CgroupMemoryReading, PressureCapture
 
 
 DOMAIN = "a" * 32
@@ -559,3 +560,77 @@ def test_c05_arrival_boundary_expiry_cancel_and_settled_replay(tmp_path: Path, c
         assert err.value.code == ErrorCode.STALE
         w.check()
         w.drain()
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_adaptive_owner_shrinks_below_retained_occupancy_and_keeps_settlement(
+    tmp_path: Path, weighted: bool,
+) -> None:
+    slots = tuple(Slot(name, 1, 1, 1) for name in "abcd")
+    setup = replace(config(2, 4, *(project(s.id, 2, 1, s) for s in slots)),
+                    weighted_policy=weighted,
+                    pressure=PressureConfig(minimum_limit=1, envelope="/fixture", participant_groups=("/fixture/apps",)))
+    now = [0]
+    billion = 1_000_000_000
+    path = tmp_path / "pressure.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer, closing(sqlite3.connect(path)) as reader:
+        bootstrap_ledger(writer, setup)
+        owner = CoordinatorOwner(writer, setup, check_headroom=lambda: None, clock_ns=lambda: now[0])
+
+        def command(op: Operation, slot: str, **fields: object) -> Result:
+            request = build_request(op, {"domain_id": DOMAIN, "boot_nonce": NONCE, **fields})
+            return owner.execute(AuthenticatedRequest(Principal(slot, slot, slot), request, ROUTES[op].listener))
+
+        def acquire_lane(slot: str, *, seq: int = 1, wait: int = 30_000) -> Result:
+            return command(Operation.ACQUIRE, slot, generation=1, lane=1, seq=seq, wait_ms=wait)
+
+        def finish(slot: str) -> None:
+            command(Operation.COMPLETE, slot, generation=1, lane=1, seq=1, reason="RETIRED")
+
+        def states() -> dict[str, str]:
+            return dict(reader.execute("SELECT slot_id,state FROM lane"))
+
+        def reading(second: int, data: CgroupMemoryReading, last_loss: int | None = None) -> None:
+            now[0] = second * billion
+            owner.tick(PressureCapture(now[0], now[0], data, last_loss))
+
+        for slot in "abcd":
+            command(Operation.REGISTER, slot, expected_generation=0)
+        with pytest.raises(WireError) as starting:
+            acquire_lane("a")
+        assert starting.value.code == ErrorCode.UNAVAILABLE
+        assert states() == dict.fromkeys("abcd", "INITIAL")
+
+        low = CgroupMemoryReading("known", (70, 100))
+        high = CgroupMemoryReading("known", (85, 100))
+        reading(1, low)
+        acquire_lane("a")
+        acquire_lane("b")
+        assert states() == {"a": "GRANTED", "b": "QUEUED", "c": "INITIAL", "d": "INITIAL"}
+        for second in range(2, 6):
+            reading(second, low)
+        acquire_lane("c")
+        assert states() == {"a": "GRANTED", "b": "GRANTED", "c": "QUEUED", "d": "INITIAL"}
+        for second in range(6, 16):
+            reading(second, high)
+        assert reader.execute("SELECT global_limit FROM domain").fetchone() == (2,)
+        assert states() == {"a": "GRANTED", "b": "GRANTED", "c": "QUEUED", "d": "INITIAL"}
+
+        finish("a")
+        assert states() == {"a": "SETTLED", "b": "GRANTED", "c": "QUEUED", "d": "INITIAL"}
+        acquire_lane("d", wait=0)
+        assert states()["d"] == "REJECTED"
+
+        reading(16, CgroupMemoryReading("lost"), 16 * billion)
+        acquire_lane("b")
+        finish("b")
+        with pytest.raises(WireError) as suspended:
+            acquire_lane("d", seq=2)
+        assert suspended.value.code == ErrorCode.UNAVAILABLE
+        assert states() == {"a": "SETTLED", "b": "SETTLED", "c": "QUEUED", "d": "REJECTED"}
+
+        # The same owner's observer can restore positively proven scope.
+        reading(17, low, 16 * billion)
+        assert states()["c"] == "GRANTED"
+        finish("c")
+        assert states() == {"a": "SETTLED", "b": "SETTLED", "c": "SETTLED", "d": "REJECTED"}

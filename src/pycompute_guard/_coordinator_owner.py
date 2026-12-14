@@ -34,6 +34,10 @@ from ._coordinator_views import (
     AgeContext, Readiness, lane_result, projects_result, registration_result,
     status_result,
 )
+from ._memory_pressure import PressureCapture
+from ._pressure_policy import (
+    PressureController, PressureEnvelopeLost, PressureEnvelopeVerified, PressureSample, PressureUnknown,
+)
 
 _LIVE = frozenset(("QUEUED", "GRANTED"))
 
@@ -87,6 +91,10 @@ class CoordinatorOwner:
         self._clock_ns = clock_ns
         self._wall_clock_ms = wall_clock_ms
         self._last_ns: int | None = None
+        pressure = config.pressure
+        self._pressure = (PressureController(minimum=pressure.minimum_limit, hard_cap=config.global_limit)
+                          if pressure is not None else None)
+        self._last_pressure_capture: int | None = None
         self._readiness = Readiness.UNAVAILABLE
         self._busy = True
         self._trace = trace
@@ -185,8 +193,32 @@ class CoordinatorOwner:
                          (plan.snapshot.domain.project_cursor,))
         return plan.snapshot
 
+    def _admission_limit(self) -> int:
+        if self._pressure is None:
+            return self._config.global_limit
+        return self._pressure.admission.effective_limit or 0
+
     def _schedule(self, snapshot: LedgerSnapshot) -> SchedulingPlan:
-        return schedule(snapshot, now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit)
+        return schedule(snapshot, now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit,
+                        admission_limit=self._admission_limit())
+
+    def _observe_pressure(self, capture: PressureCapture | None) -> None:
+        pressure = self._pressure
+        if pressure is None or capture is None:
+            return
+        if self._last_pressure_capture is not None and capture.observed_ns <= self._last_pressure_capture:
+            return
+        now = self._sample()
+        lost_ns = capture.observed_ns if capture.reading.status == "lost" else capture.last_loss_ns
+        if lost_ns is not None:
+            pressure.observe(PressureEnvelopeLost(lost_ns), now_ns=now)
+        if capture.reading.usage is not None:
+            pressure.observe(PressureEnvelopeVerified(capture.observed_ns), now_ns=now)
+            pressure.observe(PressureSample(capture.scheduled_ns, capture.observed_ns, *capture.reading.usage),
+                             now_ns=now)
+        elif capture.reading.status == "unknown":
+            pressure.observe(PressureUnknown(capture.scheduled_ns, capture.observed_ns), now_ns=now)
+        self._last_pressure_capture = capture.observed_ns
 
     def _transaction(self, before: LedgerSnapshot,
                      change: Callable[[LedgerSnapshot], LedgerSnapshot | SchedulingPlan], *,
@@ -367,14 +399,16 @@ class CoordinatorOwner:
         if operation == Operation.ACQUIRE:
             if slot.status != "ACTIVE":
                 raise WireError(ErrorCode.CONFLICT)
-            if self._readiness != Readiness.READY:
+            admission_limit = self._admission_limit()
+            if self._readiness != Readiness.READY or admission_limit == 0:
                 raise WireError(ErrorCode.UNAVAILABLE)
 
             def admit(snapshot: LedgerSnapshot) -> SchedulingPlan:
                 admitted_ns = self._sample()
                 return acquire(snapshot, slot_id=slot.slot_id, lane=row.lane,
                                seq=seq, wait_ms=cast(int, q["wait_ms"]), admitted_ns=admitted_ns,
-                               now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit)
+                               now_ns=self._sample(), grant_trace_limit=self._grant_trace_limit,
+                               admission_limit=admission_limit)
 
             return lane_result(self._transaction(
                 before, admit, operation=operation, admitted=admitted), admitted)
@@ -520,12 +554,13 @@ class CoordinatorOwner:
         return lane_result(self._transaction(
             before, transition, operation=admitted.request.operation, admitted=admitted), admitted)
 
-    def tick(self) -> None:
+    def tick(self, pressure_capture: PressureCapture | None = None) -> None:
         """An explicitly ordered timer event, never a transport-side poll."""
         self._enter()
         try:
             if self._readiness != Readiness.READY:
                 return
+            self._observe_pressure(pressure_capture)
             before = self._snapshot()
             self._transaction(before, self._schedule, operation="TICK")
         except LedgerError:

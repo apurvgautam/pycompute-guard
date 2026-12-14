@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from stat import S_ISDIR
+from threading import Event, Lock, Thread
+from time import monotonic_ns
 from typing import Literal
 
 from ._linux_resources import _checked_read, _device_id, _mounts, _parse_members
@@ -14,6 +16,7 @@ _MOUNT = Path("/sys/fs/cgroup")
 _THREAD = Path("/proc/thread-self")
 _ROOT = PurePosixPath("/")
 _U64 = 2**64 - 1
+_SECOND_NS = 1_000_000_000
 Identity = tuple[int, int]
 
 
@@ -132,3 +135,47 @@ class CgroupMemoryProbe:
             if usage is not None:
                 readings[group] = usage
         return readings
+
+
+@dataclass(frozen=True)
+class PressureCapture:
+    scheduled_ns: int
+    observed_ns: int
+    reading: CgroupMemoryReading
+    last_loss_ns: int | None
+
+
+class CgroupPressureMonitor:
+    """Sample outside the owner with one coalesced capture and a loss latch."""
+
+    def __init__(self, probe: CgroupMemoryProbe) -> None:
+        self._probe = probe
+        self._stop = Event()
+        self._lock = Lock()
+        self._latest: PressureCapture | None = None
+        self._thread = Thread(target=self._run, name="pcg-cgroup-memory", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def latest(self) -> PressureCapture | None:
+        with self._lock:
+            return self._latest
+
+    def _run(self) -> None:
+        last_loss: int | None = None
+        while not self._stop.is_set():
+            scheduled = monotonic_ns() // _SECOND_NS * _SECOND_NS
+            reading = self._probe.read()
+            observed = monotonic_ns()
+            if reading.status == "lost":
+                last_loss = observed
+            with self._lock:
+                self._latest = PressureCapture(scheduled, observed, reading, last_loss)
+            # Skip missed slots instead of treating their samples as a burst.
+            delay_ns = _SECOND_NS - observed % _SECOND_NS
+            self._stop.wait(delay_ns / _SECOND_NS)

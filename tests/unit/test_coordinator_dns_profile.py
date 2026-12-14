@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from types import SimpleNamespace
@@ -40,6 +41,12 @@ def _manifest():
 def test_profile_rejects_nonmatching_enrollment_or_invalid_bridge(change):
     with pytest.raises(ConfigurationError):
         profile._parse(json.dumps(_manifest() | change).encode(), _settings())
+
+
+def test_profile_rejects_out_of_profile_host_port():
+    config = replace(_settings(), observe_url="https://coordinator.example:9444")
+    with pytest.raises(ConfigurationError):
+        profile._parse(json.dumps(_manifest()).encode(), config)
 
 
 def test_profile_checks_nss_and_exact_routes_and_bounds_connection_targets(monkeypatch):

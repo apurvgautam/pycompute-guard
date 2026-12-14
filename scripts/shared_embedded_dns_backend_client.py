@@ -53,7 +53,7 @@ def isolated():
 
 
 def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLACEHOLDERS,
-            max_pending=1):
+            max_pending=1, current_ip=None):
     preflight()
     if plans is None:
         plans = {'accepted32': (32, False), 'refused33': (33, False),
@@ -74,9 +74,9 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
             publish(CONTROL / 'backend-ready.json', baseline)
             deadline = time.monotonic() + 90
 
-            def observe(stage, plan, rows, peer, when):
+            def observe(stage, plan, rows, peer, when, target):
                 row = {'stage': stage, 'plan': plan, 'rows': rows, 'peer': peer[0], 'peer_port': peer[1],
-                       'when': when}
+                       'when': when, 'first_address': target if rows else None}
                 observations.append(row)
                 log.write(json.dumps(row) + '\n')
 
@@ -87,12 +87,12 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
                 samples += 1
                 for name, value in sample.items():
                     peaks[name] = max(peaks[name], value)
-                for plan_id, (response, peer, until) in tuple(pending.items()):
+                for plan_id, (response, peer, until, target) in tuple(pending.items()):
                     require(time.monotonic() < until, 'Bounded delayed answer expired')
                     if (CONTROL / f'{plan_id}.release').exists():
                         sending = time.monotonic()
                         udp.sendto(response, peer)
-                        observe('sent', plan_id, 1, peer, sending)
+                        observe('sent', plan_id, 1, peer, sending, target)
                         publish(CONTROL / f'{plan_id}.sent.json', {'when': sending})
                         del pending[plan_id]
                 try:
@@ -115,8 +115,9 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
                     seen.add(plan_id)
                 else:
                     plan_id, count, held = None, 1, False
-                observe('received', plan_id, count, peer, arrived)
-                addresses = [ip, *decoys][:count]
+                target = ip if current_ip is None else current_ip()
+                observe('received', plan_id, count, peer, arrived, target)
+                addresses = [target, *decoys][:count]
                 require(len(addresses) == count and len(set(addresses)) == count,
                         'Synthetic answer did not contain the planned cardinality')
                 records = b''.join(struct.pack('!HHHIH', 0xc00c, 1, 1, 0, 4) + socket.inet_aton(item)
@@ -127,12 +128,12 @@ def backend(ip, *, preflight=isolated, plans=None, allowed_peer=None, decoys=PLA
                 if held:
                     require(len(pending) < max_pending and count == 1,
                             'Backend pending query bound exceeded')
-                    pending[plan_id] = (response, peer, time.monotonic() + 4.5)
+                    pending[plan_id] = (response, peer, time.monotonic() + 4.5, target)
                     publish(CONTROL / f'{plan_id}.pending.json', {'when': time.monotonic()})
                 else:
                     sending = time.monotonic()
                     udp.sendto(response, peer)
-                    observe('sent', plan_id, count, peer, sending)
+                    observe('sent', plan_id, count, peer, sending, target)
             require(not pending and seen == plans.keys(),
                     'Backend did not finish the exact scenario')
             recovered = snapshot()
@@ -249,6 +250,7 @@ class AttemptTrace:
                 record = row()
                 require(sock.family == socket.AF_INET and address == (self.ip, record['port'])
                         and 'join' in stages(record), 'Unexpected TCP target before physical join')
+                record['tcp_target'] = list(address)
                 event(record, 'connect')
                 return method(sock, address)
             return call
@@ -257,7 +259,9 @@ class AttemptTrace:
             require(kwargs.get('server_hostname') in (HOST, HOST.encode()) and ctx.check_hostname
                     and not ctx.hostname_checks_common_name and ctx.verify_mode == ssl.CERT_REQUIRED,
                     'Expected trusted hostname TLS verification')
-            event(row(), 'tls')
+            record = row()
+            record['tls_hostname'] = HOST
+            event(record, 'tls')
             return wrap(ctx, *args, **kwargs)
 
         async def sent(client, request, *args, **kwargs):
@@ -265,6 +269,7 @@ class AttemptTrace:
             require(request.headers.get('Host') == f'{HOST}:{record["port"]}'
                     and request.url.host == self.ip and request.url.port == record['port']
                     and request.url.path == record['operation'], 'Wrong HTTPS destination or authority')
+            record['http_authority'] = request.headers['Host']
             event(record, 'send')
             return await send(client, request, *args, **kwargs)
 

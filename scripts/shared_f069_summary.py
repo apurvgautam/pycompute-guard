@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 LOOKUP = ['start', 'lookup-enter', 'lookup-return', 'join']
+HTTPS = LOOKUP + ['send', 'connect', 'tls']
 
 
 def connections(record):
@@ -15,7 +16,7 @@ def connections(record):
 def summarize(report, httpx_version, *, require_daemon_fds=False):
     dns, native = report['dns'], report['native']
     if (dns['httpx'] != httpx_version or native['httpx'] != httpx_version
-            or report['fixture_cleanup'] is not True or report['closed_slots'] != {'a': 3, 'b': 7}
+            or report['fixture_cleanup'] is not True or report['closed_slots'] != {'a': 3, 'b': 8}
             or report['engine_version'] != '28.0.4'
             or report['base_manifest'] != 'sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'
             or dns['profile_refusals_before_resolver'] != ['missing-profile', 'excess-workers', 'duplicate-profile']):
@@ -26,7 +27,7 @@ def summarize(report, httpx_version, *, require_daemon_fds=False):
     if (cardinality != [[32, 1], [33, 0]]
             or accepted['first_is_coordinator'] is not True or refused['outcome'] != 'UNAVAILABLE'
             or not all(row['cleanup_joined'] is True for row in (accepted, refused))
-            or [event[0] for event in accepted['events']] != LOOKUP + ['send', 'connect', 'tls']
+            or [event[0] for event in accepted['events']] != HTTPS
             or [event[0] for event in refused['events']] != LOOKUP
             or [wave['wave'] for wave in waves] != ['hold1', 'hold2', 'hold3']
             or [wave['caller_outcome'] for wave in waves] != ['deadline', 'cancel', 'cancel']
@@ -47,6 +48,29 @@ def summarize(report, httpx_version, *, require_daemon_fds=False):
             or joint_status['receipt'] != {'status': 'ACTIVE', 'lanes': 1}
             or dns['peak_active_rpc_attempts'] != 2
             or not joint_status['events'][1][1] < waves[0]['native_settled_at'] < joint_status['events'][2][1]):
+        raise ValueError()
+    relocation = report['coordinator_relocation']
+    fresh = dns['records'][dns['fresh_attempt']]
+    relocated, settled = (dns['records'][dns[key]] for key in ('relocated_attempt', 'relocated_complete'))
+    replacement = relocation['replacement']
+    relocation_queries = [row for row in report['backend']['queries'] if row['plan'] == 'relocated']
+    if (relocation['original'] != relocation['holder'] or relocation['original'] == replacement
+            or relocation['generation'] != 1
+            or [row['stage'] for row in relocation_queries] != ['received', 'sent']
+            or any(row['rows'] != 1 or row['first_address'] != replacement for row in relocation_queries)
+            or fresh['tcp_target'] != [relocation['original'], fresh['port']]
+            or not fresh['events'][-1][1] < relocation['stopped_after'] < relocation['ready_at']
+            < relocated['events'][0][1] < relocation_queries[0]['when'] < relocation_queries[1]['when']
+            < relocated['events'][2][1] < settled['events'][0][1]
+            or (relocated['operation'], settled['operation']) != ('/v1/acquire', '/v1/complete')
+            or relocated['seq'] != settled['seq'] or relocated['seq'] != fresh['seq'] + 1
+            or relocated['receipt']['state'] != 'GRANTED'
+            or settled['receipt'] != {'state': 'SETTLED', 'reason': 'RETIRED', 'origin': 'CLIENT'}
+            or any(row['lane'] != 1 or row['tcp_target'] != [replacement, row['port']]
+                   or row['tls_hostname'] != 'guard-backend.invalid'
+                   or row['http_authority'] != f'guard-backend.invalid:{row["port"]}'
+                   or not row['cleanup_joined'] or [event[0] for event in row['events']] != HTTPS
+                   for row in (relocated, settled))):
         raise ValueError()
     counts = []
     for wave in waves:
@@ -80,12 +104,16 @@ def summarize(report, httpx_version, *, require_daemon_fds=False):
         access = sorted({row['fd_access'] for row in daemon.values()})
         if not set(access) <= {'read', 'EACCES', 'EPERM'}:
             raise ValueError()
-        if access == ['read']:
-            if not {row['inode'] for row in (*listeners, *joint['forwarded'])} <= set(
-                    daemon['pending-hold1']['socket_inodes']):
-                raise ValueError()
-            if {row['inode'] for row in joint['forwarded']} & set(daemon['drained-hold1']['socket_inodes']):
-                raise ValueError()
+        listener_inodes = {row['inode'] for row in listeners}
+        for wave in waves:
+            name = wave['wave']
+            held = joint if name == 'hold1' else namespace['pending-' + name]
+            forwarders = {row['inode'] for row in held['forwarded']}
+            for phase, expected in (('idle', set()), ('pending-' + name, forwarders), ('drained-' + name, set())):
+                if daemon[phase]['fd_access'] == 'read':
+                    sockets = set(daemon[phase]['socket_inodes'])
+                    if not listener_inodes <= sockets or sockets & forwarders != expected:
+                        raise ValueError()
         metrics = {'process_visibility': 'process-wide', 'sample_count': len(daemon), 'fd_access': access}
         for field in ('Threads', 'VmRSS', 'VmHWM', 'FDSize', 'fds'):
             values = [row[field] for row in daemon.values() if field in row]
@@ -98,6 +126,7 @@ def summarize(report, httpx_version, *, require_daemon_fds=False):
     return {'httpx': httpx_version, 'cardinality_rows_and_connects': cardinality, 'held_waves': len(waves),
             'cancelled_callers': 2, 'native_settlements_while_held': len(waves), 'late_tcp_connects': 0,
             'simultaneous_work_and_lifecycle_resolvers': 2, 'lifecycle_status_active_and_joined': True,
+            'same_generation_dns_service_relocation': True,
             'profile_refusals_before_resolver': dns['profile_refusals_before_resolver'],
             'persistent_embedded_listeners': len(listeners), 'socket_counts_held_then_drained': counts,
             'closed_slots': len(report['closed_slots']), 'fixture_cleanup': True, 'shared_dockerd': metrics}

@@ -72,8 +72,8 @@ nameserver is Docker's embedded `127.0.0.11`, with root-only or absent search
 and the resolver options `ndots:0 timeout:5 attempts:1 edns0`.
 
 The operator verifies the host, Docker Engine, image identity, bridge,
-listener publications and the sole approved on-bridge DNS upstream before issuing the protected
-deployment profile. The profile file identifies the domain, project, slot,
+listener publications and the sole approved on-bridge DNS upstream before
+issuing the protected deployment profile. The file identifies the domain, project, slot,
 hostname, bridge subnet and gateway. Set `schema_version` to `1` and `profile`
 to `mixed-docker-nss-v1`. Supply `domain_id`, `project_id`, `slot_id`,
 `hostname` as the normalized dotted DNS name, `bridge_subnet` as a canonical
@@ -82,8 +82,9 @@ that subnet. The profile is closed-schema JSON, limited to 2048 bytes. The
 operator mounts one protected receiving
 file read-only and sets `SharedConfig.dns_profile_file` to its absolute path.
 The coordinator designates the matching single hostname enrollment via
-`dns_slot_id`. Give each listener exactly two authorities at its configured
-port, one for the hostname and one for `127.0.0.1`.
+`dns_slot_id`. The work, lifecycle and operator listeners use ports 8743,
+8744 and 8745 respectively. Give each listener exactly two authorities at
+its port, one for the hostname and one for `127.0.0.1`.
 Configure `GuardConfig(max_workers=1)` explicitly and enroll that slot with
 one lane. Use the declared hostname on all three Guard origins and a
 matching DNS SAN. Give the numeric peers and the operator IP origins with

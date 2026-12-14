@@ -18,6 +18,7 @@ from .errors import ConfigurationError
 CONFIG_MAX_BYTES = 256 * 1024
 STATE_CONTRACT_VERSION = 1
 _MAX_CONFIG_DEPTH = 5
+_MIXED_DNS_PORTS = (8743, 8744, 8745)
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}", re.ASCII)
 _DOMAIN_ID = re.compile(r"[a-f0-9]{32}", re.ASCII)
 _DNS_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", re.ASCII)
@@ -279,7 +280,7 @@ class CoordinatorConfig:
                 raise ConfigurationError("Expected one DNS enrollment with exactly one lane")
             if (self.transport.bind_host != "0.0.0.0" or
                     (self.transport.acquire_port, self.transport.observe_port,
-                     self.transport.settlement_port) != (8743, 8744, 8745)):
+                     self.transport.settlement_port) != _MIXED_DNS_PORTS):
                 raise ConfigurationError("Invalid mixed DNS coordinator listener profile")
             names = []
             for kind in ("acquire", "observe", "settlement"):

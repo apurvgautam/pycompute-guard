@@ -35,7 +35,7 @@ else:
 
 WAVES = {'hold1': 'deadline', 'hold2': 'cancel', 'hold3': 'cancel'}
 PLANS = {'refused': (0, False), 'accepted32': (32, False), 'refused33': (33, False),
-         'lifecycle': (1, True), **dict.fromkeys(WAVES, (1, True))}
+         'lifecycle': (1, True), 'relocated': (1, False), **dict.fromkeys(WAVES, (1, True))}
 PREFIX = ['start', 'lookup-enter', 'lookup-return', 'join']
 EXCHANGE = ['send', 'connect', 'tls']
 PROFILE_ENGINE_VERSION = '28.0.4'
@@ -61,8 +61,8 @@ def ordinary_bridge(address, network, gateway):
             }, 'Unexpected routes for the single approved ordinary bridge')
 
 
-def wait_for_marker(path, *, healthy=None):
-    deadline = time.monotonic() + 15
+def wait_for_marker(path, *, healthy=None, seconds=15):
+    deadline = time.monotonic() + seconds
     while not path.is_file():
         require(time.monotonic() < deadline and (healthy is None or healthy()),
                 'Fixture network gate deadline')
@@ -85,6 +85,17 @@ def bridge_decoys(network, address, peer, occupied):
     return decoys
 
 
+def replacement_address(address, network, enrolled):
+    transition = json.loads((CONTROL / 'coordinator-replacement.json').read_text())
+    new = transition['replacement']
+    require(transition['original'] == transition['holder'] == address and new != address
+            and new not in {*enrolled['occupied'], enrolled['address']}
+            and str(ipaddress.IPv4Address(new)) == new
+            and ipaddress.IPv4Address(new) in ipaddress.IPv4Network(network),
+            'Invalid inspected coordinator address transition')
+    return new
+
+
 def serve_owned_peer(address, network, gateway):
     ordinary_bridge(address, network, gateway)
     peer_file = CONTROL / 'backend-peer.json'
@@ -94,7 +105,13 @@ def serve_owned_peer(address, network, gateway):
     require(ipaddress.IPv4Address(peer) in ipaddress.IPv4Network(network) and peer not in (address, gateway),
             'Expected the prevalidated Guard source address on the owned bridge')
     decoys = bridge_decoys(network, address, peer, enrolled['occupied'])
-    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer, decoys=decoys, max_pending=2)
+    transition = CONTROL / 'coordinator-replacement.json'
+
+    def current_ip():
+        return replacement_address(address, network, enrolled) if transition.exists() else address
+
+    backend(address, preflight=lambda: None, plans=PLANS, allowed_peer=peer, decoys=decoys,
+            max_pending=2, current_ip=current_ip)
 
 
 def guard_for(file, slot, host):
@@ -185,7 +202,7 @@ async def native_guard(config_file, control, *, require_daemon_fds=False, read_d
             'known_close_residual': closed_fd_evidence(proc, baseline, ready_fds, fd_targets(proc))})
 
 
-async def dns_guard(address, decoys, upstream):
+async def dns_guard(address, network, enrolled, decoys):
     from pycompute_guard import ComputeGuard, ConfigurationError, GuardConfig, UnavailableError
     from pycompute_guard._coordinator_protocol import Operation
     from shared_dns_guard_client import closed_fd_evidence, fd_targets, until, work
@@ -204,7 +221,7 @@ async def dns_guard(address, decoys, upstream):
     proc = Path(f'/proc/{os.getpid()}')
     baseline = fd_targets(proc)
     tasks = {}
-    census = NamespaceCensus(upstream)
+    census = NamespaceCensus(enrolled['upstream'])
     cardinality = {}
     waves = []
     drained_threads = set()
@@ -274,7 +291,7 @@ async def dns_guard(address, decoys, upstream):
         require((result['pid'], result['value']) == (marker['pid'], value), 'Incorrect DNS work result')
         await drained()
 
-    async with asyncio.timeout(55):
+    async with asyncio.timeout(85):
         with trace.observe():
             config = guard._shared_config
             require(config is not None, 'Expected the real provisioned DNS Guard')
@@ -421,6 +438,23 @@ async def dns_guard(address, decoys, upstream):
                 fresh = trace.one(fresh_offset, Operation.ACQUIRE.value, 1)
                 require(fresh['receipt']['state'] == 'GRANTED' and stages(fresh) == PREFIX + EXCHANGE,
                         'Fresh recovery did not grant after an independent verified lookup')
+                publish(CONTROL / 'dns-ready-for-relocation.json',
+                        {'pid': os.getpid(), 'when': time.monotonic()})
+                await until(lambda: (CONTROL / 'coordinator-replacement.json').is_file(), seconds=35)
+                require(not trace.active and not transport._active and not session.claims,
+                        'Unexpected in-flight request across the controlled service restart')
+                trace.ip = replacement_address(address, network, enrolled)
+                relocated_offset = len(trace.records)
+                publish(PLAN, ['relocated', *PLANS['relocated']])
+                await successful('relocated', 23)
+                relocated = trace.one(relocated_offset, Operation.ACQUIRE.value, 1)
+                relocated_complete = trace.one(relocated_offset, Operation.COMPLETE.value, 1)
+                require(relocated['seq'] == fresh['seq'] + 1
+                        and relocated['receipt']['state'] == 'GRANTED'
+                        and relocated_complete['receipt'] == {'state': 'SETTLED', 'reason': 'RETIRED', 'origin': 'CLIENT'}
+                        and all(rpc['tcp_target'] == [trace.ip, rpc['port']] and rpc['cleanup_joined']
+                                and stages(rpc) == PREFIX + EXCHANGE for rpc in (relocated, relocated_complete)),
+                        'Retained DNS Guard did not execute and settle on the replacement address')
             finally:
                 sampler.cancel()
                 with suppress(asyncio.CancelledError):
@@ -443,6 +477,8 @@ async def dns_guard(address, decoys, upstream):
     bounded(peak, ready)
     publish(CONTROL / 'dns-report.json', {'ready': ready, 'peak': peak, 'samples': trace.samples,
             'records': trace.records, 'cardinality': cardinality, 'waves': waves, 'fresh_attempt': fresh['attempt'],
+            'relocated_attempt': relocated['attempt'], 'relocated_complete': relocated_complete['attempt'],
+            'guard_pid': os.getpid(),
             'lifecycle_overlap': overlap, 'peak_active_rpc_attempts': trace.peak_active,
             'profile_refusals_before_resolver': profile_refusals,
             'workers_reaped': sorted(pids), 'namespace_resolver': census.report(),
@@ -504,6 +540,7 @@ def reconcile(control, peer):
         require(forwarder['local'] == [query['peer'], query['peer_port']],
                 'Held Docker forwarder socket did not match the backend packet')
         daemon = native['docker_daemon'].get('samples', {})
+        idle_daemon = daemon.get('idle', {})
         pending_daemon = daemon.get(f'pending-{name}', {})
         drained_daemon = daemon.get(f'drained-{name}', {})
         owned_forwarders = [forwarder]
@@ -517,12 +554,14 @@ def reconcile(control, peer):
                     {(query['peer'], query['peer_port']), (lifecycle_query['peer'], lifecycle_query['peer_port'])},
                     'Joint resolver forwarders did not match the two actual upstream peers')
             owned_forwarders = combined['forwarded']
-        if pending_daemon.get('fd_access') == 'read':
-            require({sock['inode'] for sock in (*namespace['listeners'], *owned_forwarders)}
-                    <= set(pending_daemon['socket_inodes']), 'Expected Docker daemon socket ownership')
-        if drained_daemon.get('fd_access') == 'read':
-            require(not ({item['inode'] for item in owned_forwarders} & set(drained_daemon['socket_inodes'])),
-                    'Held forwarder socket remained in the Docker daemon descriptor table')
+        listener_inodes = {socket['inode'] for socket in namespace['listeners']}
+        forwarding_inodes = {socket['inode'] for socket in owned_forwarders}
+        for sample, held_inodes in ((idle_daemon, set()), (pending_daemon, forwarding_inodes),
+                                    (drained_daemon, set())):
+            if sample.get('fd_access') == 'read':
+                sockets = set(sample['socket_inodes'])
+                require(listener_inodes <= sockets and forwarding_inodes & sockets == held_inodes,
+                        'Dockerd descriptor inventory differs from the resolver namespace')
         require(stages(held) == PREFIX and active < query['when'] < wave['logical_at']
                 < settled['when'] < wave['release_at'] < answer['when'] < held['events'][2][1]
                 < held['events'][3][1], 'Real backend did not physically enclose the native settlement')
@@ -535,12 +574,28 @@ def reconcile(control, peer):
     fresh = dns['records'][dns['fresh_attempt']]
     require(fresh['events'][0][1] > final['physical_join_at'] and fresh['seq'] == final['terminal_sequence'] + 1,
             'Fresh work was attempted before physical cleanup')
-    return {'native': native, 'dns': dns, 'backend': upstream}
+    relocated = dns['records'][dns['relocated_attempt']]
+    settled = dns['records'][dns['relocated_complete']]
+    transition = load('coordinator-replacement')
+    paused = load('dns-ready-for-relocation')
+    received, sent = backend_exchange('relocated', relocated)
+    require(transition['original'] == transition['holder'] != transition['replacement']
+            and paused['pid'] == dns['guard_pid'] and transition['generation'] == 1
+            and fresh['tcp_target'] == [transition['original'], fresh['port']]
+            and received['first_address'] == sent['first_address'] == transition['replacement']
+            and fresh['events'][-1][1] < paused['when'] < transition['stopped_after'] < transition['ready_at']
+            < relocated['events'][0][1] < received['when'] < sent['when'] < relocated['events'][2][1]
+            and relocated['events'][-1][1] < settled['events'][0][1]
+            and relocated['seq'] == settled['seq'] == fresh['seq'] + 1
+            and all(row['tcp_target'] == [transition['replacement'], row['port']]
+                    and row['tls_hostname'] == HOST and row['http_authority'] == f'{HOST}:{row["port"]}'
+                    for row in (relocated, settled)), 'Missing verified fresh resolution after service relocation')
+    return {'native': native, 'dns': dns, 'backend': upstream, 'coordinator_relocation': transition}
 
 
 def run_host(wheelhouse, report, mark, *, require_daemon_fds=False, read_dockerd_fds_with_sudo=False):
     from .shared_deployment_smoke import BASE_IMAGE, EXAMPLE, SLOT_STATUS, run
-    from .shared_dns_compose import address_of
+    from .shared_dns_compose import address_of, check_change
     from .shared_dns_guard_deployment import GuardHybridSmoke
     from .shared_dns_hybrid import (check_compose_topology, check_dns_search, check_membership,
                                     check_ports, cleanup_on_signal, preflight)
@@ -712,8 +767,43 @@ def run_host(wheelhouse, report, mark, *, require_daemon_fds=False, read_dockerd
                         healthy=lambda: smoke.state(upstream)['Running'] and smoke.state(participant)['Running'])
         publish(smoke.control / 'dns-ready.json', enrolled)
         try:
-            smoke.wait_exit(participant, 'embedded-DNS protected Guard')
+            mark('address-change')
+            wait_for_marker(smoke.control / 'dns-ready-for-relocation.json',
+                            healthy=lambda: smoke.state(participant)['Running'], seconds=40)
             require(smoke.native.wait(timeout=10) == 0, 'Native numeric protected Guard did not exit cleanly')
+            smoke.drained()
+            before = smoke.status('python', '-c', SLOT_STATUS, 'slot-b')
+            require((before['generation'], before['registration_status']) == (1, 'ACTIVE'),
+                    'Expected the protected DNS session to remain enrolled before restart')
+            enrolled_at = time.monotonic()
+            smoke.compose('stop', 'coordinator', timeout=50)
+            smoke.wait_exit(coordinator, 'original coordinator')
+            smoke.compose('rm', '-f', 'coordinator')
+            model['services']['holder'].update(entrypoint=['python', '-c'])
+            del model['services']['holder']['volumes']
+            smoke.override.write_text(json.dumps(model))
+            holder = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-address-holder', 'holder')
+            smoke.children[holder] = 'address-holder'
+            smoke.settings(holder, 'holder')
+            holder_ip = address_of(smoke.inspect(holder), smoke.network_name, coordinator=False)
+            smoke.compose('up', '-d', '--no-deps', 'coordinator')
+            replacement = smoke.container('coordinator')
+            new_address = smoke.coordinator_address(replacement)
+            check_change(address, holder_ip, new_address)
+            require(replacement != coordinator and holder_ip == address
+                    and set(smoke.net()['Containers']) == {replacement, backend_id, participant_id, holder}
+                    and smoke.state(holder)['Running'] and smoke.state(participant)['Running'],
+                    'Coordinator relocation did not preserve the approved bridge and reserve the old address')
+            smoke.drained(startup=True)
+            after = smoke.status('python', '-c', SLOT_STATUS, 'slot-b')
+            require((after['generation'], after['registration_status'])
+                    == (before['generation'], before['registration_status']),
+                    'Original DNS registration was not retained by the reopened ledger')
+            transition = {'original': address, 'holder': holder_ip, 'replacement': new_address,
+                          'generation': after['generation'], 'stopped_after': enrolled_at,
+                          'ready_at': time.monotonic()}
+            publish(smoke.control / 'coordinator-replacement.json', transition)
+            smoke.wait_exit(participant, 'embedded-DNS protected Guard')
         finally:
             (smoke.control / 'backend-stop').touch()
         smoke.wait_exit(upstream, 'synthetic DNS backend')
@@ -721,14 +811,14 @@ def run_host(wheelhouse, report, mark, *, require_daemon_fds=False, read_dockerd
         result = reconcile(smoke.control, peer)
         smoke.drained()
         smoke.closed_slots()
-        expected = {'a': len(WAVES), 'b': len(WAVES) + 4}
+        expected = {'a': len(WAVES), 'b': len(WAVES) + 5}
         for label, seq in expected.items():
             slot = smoke.status('python', '-c', SLOT_STATUS, f'slot-{label}')
             lane, = slot['items']
             require((lane['lane'], lane['seq'], lane['state'], lane['reason'], lane['origin']) ==
                     (1, seq, 'SETTLED', 'RETIRED', 'CLIENT'), 'Unexpected final durable lane')
         smoke.compose('stop', 'coordinator', timeout=50)
-        smoke.wait_exit(coordinator, 'coordinator')
+        smoke.wait_exit(replacement, 'replacement coordinator')
         return {**result, 'closed_slots': expected, 'network_internal': False}
 
     with report.open('x') as stream:
@@ -758,7 +848,7 @@ def main():
             wait_for_marker(CONTROL / 'dns-ready.json')
             enrolled = json.loads((CONTROL / 'dns-ready.json').read_text())
             decoys = bridge_decoys(network, address, enrolled['address'], enrolled['occupied'])
-            asyncio.run(dns_guard(address, decoys, enrolled['upstream']))
+            asyncio.run(dns_guard(address, network, enrolled, decoys))
         return
     if len(sys.argv) >= 4 and sys.argv[1] == '--native':
         parser = argparse.ArgumentParser(description='Private native participant for the DNS witness')

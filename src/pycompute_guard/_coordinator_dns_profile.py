@@ -10,7 +10,7 @@ import platform
 import stat
 import sys
 
-from ._coordinator_config import SharedConfig, _object, _pairs, hostname_part
+from ._coordinator_config import SharedConfig, _MIXED_DNS_PORTS, _object, _pairs, hostname_part
 from ._coordinator_files import FileKind, ProtectedFilePolicy, _hold_protected_file
 from .errors import ConfigurationError
 
@@ -139,10 +139,14 @@ def _parse(data: bytes, config: SharedConfig) -> _DnsProfile:
     try:
         document = _object(json.loads(data, object_pairs_hook=_pairs), _FIELDS, set())
         hostname = hostname_part(config.acquire_url)
+        ports = tuple(int(origin.rsplit(":", 1)[1]) for origin in (
+            config.acquire_url, config.observe_url, config.settlement_url,
+        ))
         if (type(document["schema_version"]) is not int or document["schema_version"] != 1
                 or document["profile"] != _PROFILE or document["domain_id"] != config.domain_id
                 or document["project_id"] != config.project_id or document["slot_id"] != config.slot_id
                 or hostname is None or "." not in hostname or document["hostname"] != hostname
+                or ports != _MIXED_DNS_PORTS
                 or type(document["bridge_subnet"]) is not str or type(document["bridge_gateway"]) is not str):
             raise _unsupported()
         subnet = ipaddress.IPv4Network(document["bridge_subnet"])

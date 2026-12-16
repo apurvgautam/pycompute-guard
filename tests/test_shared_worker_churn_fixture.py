@@ -96,8 +96,10 @@ async def test_control_routes_require_the_current_app_token(monkeypatch, tmp_pat
 
 
 def test_orphan_challenge_appears_only_after_complete_write(monkeypatch, tmp_path):
+    linux_signal = SimpleNamespace(SIGKILL=9)
+    monkeypatch.setattr(churn, 'signal', linux_signal)
     app = churn.Application.__new__(churn.Application)
-    app.proc = SimpleNamespace(wait=lambda timeout: -churn.signal.SIGKILL)
+    app.proc = SimpleNamespace(wait=lambda timeout: -linux_signal.SIGKILL)
     pid, parent = 10, os.getpid()
     app.processes = lambda: {'worker': {'pid': pid, 'parent': parent}, 'tracker': {'pid': 11, 'parent': parent}}
     original_write = Path.write_text

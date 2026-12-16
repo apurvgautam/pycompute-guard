@@ -108,7 +108,7 @@ def _local(guard, *, active, waiting):
     assert guard._active_estimated_bytes == active * (guard.config.default_estimated_bytes or 0)
 
 
-def _guard(fixture, name, *, memory):
+def _guard(fixture, name, *, memory=False):
     budget, default = ({"slot-a": (10, 7), "slot-b": (20, 11)}[name] if memory else (None, None))
     return ComputeGuard(
         GuardConfig(max_workers=1, max_queue=1, queue_timeout=None,

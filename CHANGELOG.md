@@ -4,7 +4,9 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-16
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.3.0).
 
 The [functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
 retains the established standalone and shared deployment profiles.

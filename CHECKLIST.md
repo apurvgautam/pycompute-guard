@@ -20,13 +20,13 @@ During work, update the status and add an evidence or finding reference to the r
 
 | Field | Value |
 | --- | --- |
-| Current phase | Phase 3 hosted functional checks passed L-275. Limited v0.3.0 release scope authorized L-276. Full D-05 qualification remains open. |
-| Active slices | P3-R exact functional release candidate and artifacts. P3-02/P3-03 live resource and pressure, P3-04 native churn, P3-05 weighted native/Compose trials, and P3-G remain follow-up qualification work. |
-| Latest verified commit | Exact v0.3.0 artifacts 5e247523ac99a319e146133b75ed4b3b927dd18c, L-278. Hosted functional checks d53d638fc1e59095b490fe12e12a90ecb49d7549, L-275. Published v0.2.0 source 6f4ba971fece22add7dad3b8375f3a4d523e3403, L-247/L-257. |
+| Current phase | Limited v0.3.0 functional verification passed L-280. GitHub publication awaits D-08. Full D-05 qualification remains open. |
+| Active slices | D-08 for the exact verified v0.3.0 release. P3-02/P3-03 live resource and pressure, P3-04 native churn, P3-05 weighted native/Compose trials, and P3-G remain follow-up qualification work. |
+| Latest verified commit | Exact v0.3.0 source and artifacts 5e247523ac99a319e146133b75ed4b3b927dd18c, L-278–L-280. Published v0.2.0 source 6f4ba971fece22add7dad3b8375f3a4d523e3403, L-247/L-257. |
 | GitHub push status | Limited v0.3.0 candidate pushed to [phase3-evidence/v030](https://github.com/apurvgautam/pycompute-guard/tree/phase3-evidence/v030), L-277. Release tag v0.2.0 points to the verified Phase 2 source L-257. |
 | Baseline | c6f33c9 |
 | Latest release | [v0.2.0 on GitHub](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0). Public wheel and source archive matched the L-247 hashes, L-257. |
-| Next gate | Independently verify the exact v0.3.0 candidate and its distributions under the limited functional release scope, then obtain D-08 approval for publication. |
+| Next gate | D-08 approval for GitHub publication of the exact v0.3.0 source and artifact hashes in L-278 and L-280. |
 
 ## Phase 0 — Research and technical design
 
@@ -77,7 +77,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | P3-03 | Adaptive admission. Verify hysteresis, stabilization windows, cooldown, step bounds, sustained pressure, noisy samples, and limit reduction below occupancy | IN_REVIEW | Local adaptive owner code integrated after independent cadence/lifecycle checks, L-264/L-265. Native x86-64 combined-profile repeated evidence is pending. |
 | P3-04 | Multi-worker support and worker recovery. Verify summed budgets and unique identities during process churn and concurrent failures | IN_REVIEW | Trusted synthetic fixture integrated after independent fixes L-267/L-270. Native cgroup containment and repeated combined x86-64 trials are pending. |
 | P3-05 | Updated load benchmarks, support claims, operator docs, and release artifacts | IN_REVIEW | Weighted grant reducer and study preparation/launch passed independent local reviews L-266/L-271. Combined preview artifacts passed L-272. Native/Compose four-CPU O 2R executions and independent measured-window evidence remain pending. |
-| P3-R | Limited v0.3.0 functional release under the D-05 amendment. Exact candidate CI and deployment checks, independent audit, and verified artifacts. D-08 recorded before publication | IN_REVIEW | User authorization L-276. Exact candidate and scope review L-277. Artifacts verified L-278. Independent integration and exact deployment checks L-279. Hosted matrix in progress. |
+| P3-R | Limited v0.3.0 functional verification under the D-05 amendment. Exact candidate CI and deployment checks, independent audit, and verified artifacts | COMPLETE | L-276–L-280. Separate D-08 approval pending before publication. |
 | P3-G | Full Phase 3 qualification passes live fairness, pressure, recovery, and multi-worker gates | PENDING | Qualification remains open for a later qualified release. The limited v0.3.0 scope is tracked in P3-R. |
 
 ## Phase 4 — Observability
@@ -111,7 +111,7 @@ Each row lists the numbered deliverables it covers from section 30 of the propos
 | D-05 | COMPLETE | User approved the exact independently reviewed [Phase 3 design](docs/design/10-advanced-resource-sharing.md), L-259/L-260, and authorized the limited v0.3.0 release scope, L-276. |
 | D-06 | PENDING | — |
 | D-07 | PENDING | — |
-| D-08 | COMPLETE (v0.1.0 and v0.2.0) | v0.1.0 exact f95f5f7 wheel/sdist approved 2026-12-07 for [GitHub-only publication](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0), L-098–101. User approved the exact v0.2.0 GitHub-only proposal L-256 and frozen wheel/sdist L-247 on 2026-12-14. Publication and public verification passed L-257. |
+| D-08 | COMPLETE (v0.1.0 and v0.2.0). PENDING (v0.3.0) | v0.1.0 exact f95f5f7 wheel/sdist approved 2026-12-07 for [GitHub-only publication](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0), L-098–101. User approved the exact v0.2.0 GitHub-only proposal L-256 and frozen wheel/sdist L-247 on 2026-12-14. Publication and public verification passed L-257. v0.3.0 GitHub candidate and hashes L-278/L-280 await approval. |
 
 ## Handoff and verification log
 
@@ -399,6 +399,7 @@ Append one row for each candidate and verification attempt. Evidence can live in
 | L-277 | 2026-12-16 limited v0.3.0 candidate and scope review | 5e247523ac99a319e146133b75ed4b3b927dd18c | p3_narrow_scope_docs and Main | p3_narrow_scope_review | Independent scope review passed. Approved prior deployments, experimental policy defaults, cross-document limits and all five new links were confirmed. Original P3-G evidence and approval conditions remain. Frozen candidate pushed to the approved evidence branch. [Deployment checks](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557836) · [CI](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557844) |
 | L-278 | 2026-12-16 limited v0.3.0 exact candidate artifacts | 5e247523ac99a319e146133b75ed4b3b927dd18c | Main | p3_v030_artifact_audit | PASS. Clean archived-source offline build and strict Twine passed. Wheel SHA-256 `bab6d18abd3ab9dcf25905883685d8b1dc33c717b200b5caec2862a4880d379f`, sdist SHA-256 `260f79c90d4ac657667ea87ebf6a5a9667877cb0c4abc048a7d42e64ca0b49a1`. Independent Git-object comparison, exact archive inventory, wheel RECORD and metadata checks passed. Each archive installed in a separate clean offline macOS arm64 CPython 3.13.5 environment. Both passed pip check, CLI and module entry points, the shipped standalone example, and spawned estimate-budget rejection and reuse checks. |
 | L-279 | 2026-12-16 limited v0.3.0 independent source audit and exact verification | 5e247523ac99a319e146133b75ed4b3b927dd18c | Main | p3_v030_integration_audit | Independent source and claim audit passed. Exact macOS focused runs produced 601 passes and 26 Linux-only skips. Bidirectional policy-off v1 ledger replay preserved outstanding charges, schema and semantic digest across the published v0.2.0 source and the candidate. Weighted and unweighted adaptive restart held uncertain work until settlement. The auditor checked policy-off compatibility, unchanged DNS transport and operator recovery paths, and original F-069 evidence on both HTTPX versions. C12 sustained reliability and physical DNS evidence carry forward only within the established profiles. Main ran the exact full offline macOS suite with 2,172 passed, 104 skipped and 90 subtests. Exact Linux x86-64 deployment passed 4/4. Linux and Windows CI passed 8/8. GitHub canceled the four macOS jobs before tests due to runner capacity. Retried only the canceled jobs on the same commit. [CI](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557844) · [Deployment checks](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557836) |
+| L-280 | 2026-12-16 limited v0.3.0 functional gate and GitHub approval candidate | 5e247523ac99a319e146133b75ed4b3b927dd18c | Main | p3_narrow_scope_review, p3_v030_artifact_audit, p3_v030_integration_audit and GitHub Actions | P3-R functional verification PASS. The macOS-only retry passed all four jobs, bringing the exact matrix to 12/12. Exact deployment checks passed 4/4 across native, Compose, hybrid and mixed DNS. Retain the wheel, sdist and checksums from L-278 for the proposed GitHub release. D-08 pending for publication. Full P3-G qualification remains open. [CI final attempt](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557844/attempts/2) · [Deployment checks](https://github.com/apurvgautam/pycompute-guard/actions/runs/49761557836) |
 
 ## Parallel work and Git history
 

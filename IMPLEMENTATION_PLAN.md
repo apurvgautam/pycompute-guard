@@ -121,14 +121,14 @@ Keep the candidate unchanged. The main chat owns status and fixes.
 
 ## Phase 3 — Advanced resource sharing (v0.3.0)
 
-**Models:** Sol for implementation and correctness verification. **Work:** P3-01 through P3-05.
+**Models:** Sol for implementation and correctness verification. **Work:** P3-01 through P3-05, P3-R and P3-G.
 
-The [D-05 proposal](docs/design/10-advanced-resource-sharing.md) defines
-the policy and verification scope for approval. The working baseline is
-the published v0.2.0 source at
-`6f4ba971fece22add7dad3b8375f3a4d523e3403`. Begin implementation after
-D-05 is recorded. Treat proposed reference-scope changes as pending until
-that approval.
+The approved [D-05 design](docs/design/10-advanced-resource-sharing.md)
+defines the policies and full qualification criteria. The working
+baseline is the published v0.2.0 source at
+`6f4ba971fece22add7dad3b8375f3a4d523e3403`. The approved
+[P3-R amendment](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
+sets the functional release scope for v0.3.0.
 
 | Work | Depends on | Implementation and checks |
 | --- | --- | --- |
@@ -136,13 +136,16 @@ that approval.
 | P3-02 | D-05 | Guard config, task options and both local and shared claim lifecycles. Verify byte accounting and queue behavior in Guard unit tests and shared-service integration tests. P3-01 and P3-02 may proceed separately where their changes do not overlap. |
 | P3-03 | P3-01 and P3-02 | Linux measurement and coordinator admission. Verify deterministic pressure and churn traces, then witness memory-driven adaptation under the declared cgroup envelope. |
 | P3-04 | P3-01 and P3-02, then P3-03 for combined pressure coverage | Native deployment examples and shared lifecycle/recovery tests. Witness two explicitly supervised API processes, retirement, and replacement with independent identities and process/ledger evidence. |
-| P3-05 and P3-G | P3-01–P3-04 | Benchmark harness, supported deployment and operator documentation, and release artifacts. Run the approved native and Compose trials, final regressions, independent integration audit and clean artifact installs. D-08 governs publication. |
+| P3-05 and P3-G | P3-01–P3-04 | Qualify the advanced profiles for a later release. Run the approved native and Compose trials, complete the live cgroup and worker recovery evidence, and independently audit the cumulative evidence. |
+| P3-R | Implemented preview policies and established deployment profiles | Verify the exact v0.3.0 functional candidate and installed wheel and source distribution. D-08 governs publication. |
 
 1. Specify measurable weighted fairness, priority, starvation prevention, and idle reservation borrowing. The D-05 proposal gives each eligible project a minimum share of grant turns and uses weight to express priority. Verify behavior under skewed demand and unequal task durations.
 2. Add estimated per-task memory admission with documented units, conservative handling of missing estimates, and explicit reporting of OS hard limits. Add external pressure monitoring and adaptive admission with stabilization windows, hysteresis, cooldowns, and bounded changes.
-3. Improve worker recovery. Verify multiple API worker processes across restart and contention using shared budgets and unique instance identities. Phase 2 may exercise multiple processes in tests. Official multi-worker support starts after this gate passes.
+3. Improve worker recovery. Verify multiple API worker processes across restart and contention using shared budgets and unique instance identities. Phase 2 may exercise multiple processes in tests. Official multi-worker support starts after P3-G passes.
 
-**Exit gate.** Sustained demand and mixed weights meet approved fairness and starvation bounds. Admission can shrink below current occupancy while existing reservations stay accounted for. Short spikes and sustained pressure produce the tested policy responses. Concurrency stays within verified budgets through worker churn. Benchmark and release evidence cover new policies and the supported multi-worker deployment.
+**v0.3.0 release gate.** P3-R verifies the established functional profiles, tests the opt-in experimental policies, and requires an independent candidate audit and clean artifact installs.
+
+**Full Phase 3 qualification gate.** At P3-G, sustained demand and mixed weights meet approved fairness and starvation bounds. Admission can shrink below current occupancy while existing reservations stay accounted for. Short spikes and sustained pressure produce the tested policy responses. Concurrency stays within verified budgets through worker churn. Benchmark and release evidence cover the new policies and the proposed multi-worker deployment.
 
 ## Phase 4 — Observability (v0.4.0)
 

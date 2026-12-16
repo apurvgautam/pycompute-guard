@@ -1,13 +1,42 @@
-# D-05 proposal for Phase 3
+# D-05 design for Phase 3
 
-**Status** · Proposed for user approval before implementation. Baseline
+**Status** · Approved engineering design. The amended
+[v0.3.0 functional release gate](#p3-r--v030-functional-release-acceptance)
+applies to v0.3.0. The original Phase 3 qualification gate remains open.
+Baseline
 [v0.2.0](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0),
 `6f4ba971fece22add7dad3b8375f3a4d523e3403`. The
 [implementation plan](../../IMPLEMENTATION_PLAN.md#phase-3--advanced-resource-sharing-v030)
 and [checklist](../../CHECKLIST.md#phase-3--advanced-resource-sharing) track
 delivery and evidence.
 
-## Scope
+## P3-R · v0.3.0 functional release acceptance
+
+The v0.3.0 release scope retains the established standalone behavior and
+the [approved v0.2.0 shared deployment profiles](09-shared-functional-release-scope.md).
+Existing configurations keep the Phase 3 options off. The release includes
+opt-in experimental previews of weighted grant scheduling, estimated
+per-Guard byte budgets and adaptive shared admission. Preview evidence
+covers functional behavior in the exercised test configurations.
+Production support remains within the established deployment profiles.
+
+Require the following evidence for the frozen v0.3.0 source and artifacts.
+
+| Check | Required evidence |
+| --- | --- |
+| Existing functional baseline | Pass the supported CI matrix and the Linux x86-64 native, private Compose, hybrid and restricted mixed DNS deployment smoke jobs. Verify policy-off compatibility with a charged v1 ledger. Independently reconcile the earlier operator recovery, reliability and physical DNS evidence against the candidate's affected functionality. |
+| Preview policy behavior | Verify weighted selection and retained ledger order, estimated-byte accounting through local and shared attempt retirement, and deterministic adaptive limit changes while running and uncertain grants remain charged. Use focused functional tests and the applicable integration checks. |
+| Candidate audit and artifacts | Independently audit the cumulative candidate and these claims. Build the wheel and source distribution from clean source, verify archive provenance and run strict Twine checks, install each archive in its own clean environment, exercise the installed package and record SHA-256 hashes. |
+| Publication | Record D-08 authorization for the exact verified source, artifact hashes and publication channel. |
+
+The original P3-G qualification remains required for a later release that
+claims measured fairness, verified live native pressure and containment,
+live per-Guard resource qualification, or the new multi-process recovery
+topology. The four-CPU native and Compose weighted trials, independent
+cgroup-backed pressure and worker churn trials, and their original
+acceptance criteria remain open.
+
+## Scope of the full Phase 3 qualification
 
 Phase 3 adds opt-in weighted shared admission, per-Guard estimated memory
 admission, a shared admission limit that responds to a verified memory
@@ -226,20 +255,18 @@ the mode 5 fixture specified above.
 
 ### Prior acceptance requirements
 
-D-05 approval would adopt the following acceptance scope for v0.3.0.
+The following scope applies to the original D-05 qualification at P3-G.
 The [existing functional scope](09-shared-functional-release-scope.md#3-deferred-full-certification-and-later-gates)
 identifies the previous deferrals and required functional checks.
 
-| Prior gate | Proposed v0.3.0 treatment |
+| Prior gate | P3-G treatment |
 | --- | --- |
 | P1/P2 functional evidence | Retain the approved standalone and shared functional regressions. Keep C05 policy-off controlled fairness, C10 deployment/recovery, C11 descriptive smoke, C12 reliability and outage, the exact CI matrix and artifact verification. |
 | Positive live resource certification F-020/F-030 | Defer the broad v1/v2/hybrid and Docker/native certification matrix. Require verified cgroup v2 membership, accounting and applicable limits for the new combined native profile. Preserve conservative fallback tests on the established profiles. |
-| F-043, P1/P2 reference H/O/T/A/F and original C11 | Keep the original dedicated comparative program, numerical performance thresholds, and six-mode quota-aware and matched-worker matrices as separate unpassed milestones. The v0.3.0 gate requires the new four-CPU weighted mode 5 subset and preserves raw evidence and previous invalid or incomplete runs. |
+| F-043, P1/P2 reference H/O/T/A/F and original C11 | Keep the original dedicated comparative program, numerical performance thresholds, and six-mode quota-aware and matched-worker matrices as separate unpassed milestones. P3-G requires the new four-CPU weighted mode 5 subset and preserves raw evidence and previous invalid or incomplete runs. |
 | F-069 | Keep all actual functional and physical evidence for the approved mixed DNS profile, including cancellation, resolver descriptor and recovery checks. The historical numerical RPC, peak memory and common-envelope overhead comparisons remain deferred. |
 
-Approval of this proposal explicitly accepts this release-scope decision
-for v0.3.0. Without that approval, the reference requirements in the
-[existing roadmap](06-validation-roadmap.md#4-proposed-measurable-phase-gates-19)
-still apply. Use the two-CPU ARM64 VM for local smoke only. Run four-CPU
-weighted trials and the new x86-64 deployment witnesses in their specified
-environments.
+The [existing roadmap](06-validation-roadmap.md#4-proposed-measurable-phase-gates-19)
+continues to track deferred reference requirements. Use the two-CPU ARM64
+VM for local smoke. Run four-CPU weighted trials and the new x86-64
+deployment witnesses in their specified qualification environments.

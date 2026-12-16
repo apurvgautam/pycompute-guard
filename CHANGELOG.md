@@ -6,11 +6,18 @@ PyPI publication is deferred.
 
 ## 0.3.0 — unreleased
 
-- Opt-in weighted shared admission with durable grant-turn order and
+The [functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
+retains the established standalone and shared deployment profiles.
+The following experimental previews require explicit configuration.
+
+- Weighted shared admission with durable grant-turn order and
   backward compatibility for policy-off v1 ledgers.
-- Opt-in estimated memory budgets for standalone and shared Guards.
-- Opt-in adaptive shared admission using a verified cgroup v2 memory
-  envelope. Outstanding grants keep their charges through limit changes.
+- Logical estimated memory budgets for standalone and shared Guards.
+- Adaptive shared admission driven by cgroup v2 memory observations.
+  Outstanding grants keep their charges through limit changes.
+
+Live fairness measurements, cgroup resource qualification and the new
+multi-process recovery profile remain open under P3-G.
 
 ## 0.2.0 — 2026-12-14
 

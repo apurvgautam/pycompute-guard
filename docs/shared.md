@@ -193,9 +193,9 @@ run standalone. Outage can yield `UnavailableError` even while the guard's
 lifecycle state is `ready`. Configure callers to handle failure without
 unbounded retries or assuming non-idempotent work never ran.
 
-### Estimated memory in the Phase 3 source
+### Experimental per-Guard memory estimates
 
-The Phase 3 source adds an opt-in logical byte budget per Guard. Use
+This opt-in v0.3.0 preview accounts for logical bytes per Guard. Use
 `GuardConfig(memory_budget_bytes=..., default_estimated_bytes=...)`
 to supply an operator-selected budget and an optional default estimate.
 Trusted application code can specify a per-task estimate with
@@ -210,10 +210,13 @@ the charge until the existing local retirement, terminal acknowledgement
 and transport cleanup checks succeed. Each Guard has its own estimate
 and budget accounting. Use resource inspection to examine any separately
 observed cgroup memory limit and its scope. See the
-[Phase 3 acceptance design](design/10-advanced-resource-sharing.md#live-support-and-verification-matrix)
-for the enabled verification profiles.
+[v0.3.0 functional release scope](design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
+for the preview evidence and pending live resource qualification.
 
-### Weighted admission and adaptive pressure in the Phase 3 source
+### Experimental weighted admission and adaptive pressure
+
+These v0.3.0 previews are opt-in. The live weighted fairness, cgroup-backed
+pressure and multi-process recovery trials remain open under P3-G.
 
 To enable weighted admission, set `weighted_policy` to `true` in the
 coordinator JSON and give each project a positive integer `weight`.
@@ -247,7 +250,7 @@ restore one slot. Each change requires five qualifying one-second
 samples and at least ten seconds since the previous change. The hard
 global permit cap remains authoritative for durable accounting.
 Settlement and recovery stay available when adaptive admission is
-suspended. See the [approved scope](design/10-advanced-resource-sharing.md#p3-03--admission-under-memory-pressure).
+suspended. See the [adaptive policy design](design/10-advanced-resource-sharing.md#p3-03--admission-under-memory-pressure).
 
 ## Coordinator lifecycle and diagnostics
 

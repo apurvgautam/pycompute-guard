@@ -5,8 +5,9 @@ applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
 standalone MVP and opt-in Linux shared admission are available in the
 [GitHub v0.2.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.2.0).
-The [Phase 3 design](docs/design/10-advanced-resource-sharing.md) describes
-the opt-in policies and verification scope for v0.3.0.
+The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
+retains those deployment profiles and adds opt-in experimental previews
+of weighted admission, estimated memory budgets and adaptive admission.
 
 ## Installation
 

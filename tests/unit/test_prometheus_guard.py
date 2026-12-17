@@ -25,6 +25,7 @@ from pycompute_guard._prometheus_guard import GuardCollector
 from pycompute_guard.errors import ShutdownError, WorkerError
 from test_engine import Fake, identity, until
 from test_shared_guard_lifecycle import Rpc, close_receipt, enroll, settings, spin
+from test_shared_poll_cadence import Clock, spin_until
 
 
 @pytest.fixture
@@ -73,7 +74,7 @@ asyncio.run(run())
 
 
 @pytest.mark.asyncio
-async def test_standalone_owner_counts_histograms_and_formats(registry):
+async def test_standalone_owner_counts_histograms_and_formats(registry, monkeypatch):
     guard = ComputeGuard(GuardConfig(queue_timeout=None), telemetry=GuardCollector(registry))
     fake = guard._executor = Fake(1, 2)
     initial = Samples(registry)
@@ -91,17 +92,25 @@ async def test_standalone_owner_counts_histograms_and_formats(registry):
         await before_entry
     held = asyncio.create_task(guard.run(identity, 1))
     await until(lambda: len(fake.submissions) == 1)
-    queued = asyncio.create_task(guard.run(identity, 2))
-    abandoned = asyncio.create_task(guard.run(identity, 3))
-    await until(lambda: len(guard._waiting) == 2)
-    with pytest.raises(OverloadedError):
-        await guard.run(identity, 4)
-    with pytest.raises(ConfigurationError):
-        await guard.run_with(object(), identity, 5)
-    abandoned.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await abandoned
-    occupied = await asyncio.to_thread(Samples, registry)
+    loop = asyncio.get_running_loop()
+    clock = Clock(loop.time())
+    with monkeypatch.context() as clock_patch:
+        clock_patch.setattr(loop, "time", clock.time)
+        queued = asyncio.create_task(guard.run(identity, 2))
+        abandoned = asyncio.create_task(guard.run(identity, 3))
+        await spin_until(lambda: len(guard._waiting) == 2)
+        with pytest.raises(OverloadedError):
+            await guard.run(identity, 4)
+        with pytest.raises(ConfigurationError):
+            await guard.run_with(object(), identity, 5)
+        abandoned.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await abandoned
+        occupied = await asyncio.to_thread(Samples, registry)
+
+        clock.now += 0.5
+        fake.finish(0)
+        assert await held == 1
     assert occupied("calls_total", mode="standalone", outcome="cancelled") == 1
     assert occupied("calls_total", mode="standalone", outcome="overloaded") == 1
     assert occupied("calls_total", mode="standalone", outcome="invalid_configuration") == 1
@@ -112,8 +121,6 @@ async def test_standalone_owner_counts_histograms_and_formats(registry):
     assert occupied("wait_seconds_count", phase="standalone_admission_abandoned") == 1
     assert occupied("wait_seconds_bucket", phase="standalone_queue", le="0.0") == 1
 
-    fake.finish(0)
-    assert await held == 1
     await until(lambda: len(fake.submissions) == 2)
     fake.submissions[1][1].set_result(Outcome("worker", b""))
     with pytest.raises(WorkerError):
@@ -126,7 +133,7 @@ async def test_standalone_owner_counts_histograms_and_formats(registry):
     assert total("local_reservation_events_total", mode="standalone", event="reserved") == 2
     assert total("local_reservation_events_total", mode="standalone", event="retired") == 2
     assert total("wait_seconds_count", phase="standalone_queue") == 2
-    assert total("wait_seconds_sum", phase="standalone_queue") > 0
+    assert total("wait_seconds_sum", phase="standalone_queue") == pytest.approx(0.5)
     for encode, parse in ((generate_latest, parse_text), (openmetrics_latest, parse_openmetrics)):
         decoded = {
             (sample.name, frozenset(sample.labels.items())): sample.value

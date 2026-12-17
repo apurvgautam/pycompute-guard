@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
 import json
@@ -234,55 +235,97 @@ def test_application_checks_calibration_runtime_before_launch(tmp_path, monkeypa
     assert not args.output.exists()
 
 
+@pytest.fixture
+def controlled_traffic_clock(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    loop = SimpleNamespace(time=lambda: clock.now)
+
+    class ClockedAsyncio:
+        def get_running_loop(self):
+            return loop
+
+        async def sleep(self, delay):
+            clock.now += delay
+            await asyncio.sleep(0)
+
+        def timeout_at(self, when):
+            return asyncio.timeout(when - clock.now)
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    monkeypatch.setattr(run, "asyncio", ClockedAsyncio())
+    monkeypatch.setattr(run, "time", SimpleNamespace(monotonic_ns=lambda: int(clock.now * 1_000_000_000)))
+    return clock
+
+
 @pytest.mark.asyncio
-async def test_standalone_late_start_is_unsent_and_index_stays_valid(tmp_path, monkeypatch):
-    class SlowSetup:
-        def __init__(self, **kwargs):
-            pass
+async def test_standalone_late_start_is_unsent_and_index_stays_valid(tmp_path, monkeypatch, controlled_traffic_clock):
+    clock = controlled_traffic_clock
+    client_class = httpx.AsyncClient
 
-        async def __aenter__(self):
-            await asyncio.sleep(.04)
-            return self
+    async def unexpected_send(request):
+        pytest.fail("request sent after measurement cutoff")
 
-        async def __aexit__(self, *args):
-            pass
+    @asynccontextmanager
+    async def client(**kwargs):
+        async with client_class(**kwargs, transport=httpx.MockTransport(unexpected_send)) as http_client:
+            clock.now = 3.0
+            yield http_client
 
-        async def get(self, *args):
-            pytest.fail("request sent after measurement cutoff")
-
-    monkeypatch.setattr(run.httpx, "AsyncClient", SlowSetup)
-    arrival = run.Arrival("measurelight-0", "measure", "light", .019, 0, None, None)
-    report = await run.run_traffic("http://127.0.0.1:31337", [arrival], 1, tmp_path, None, 0, .02,
-                                  origin_ns=time.monotonic_ns() + 5_000_000)
+    monkeypatch.setattr(run.httpx, "AsyncClient", client)
+    arrival = run.Arrival("measurelight-0", "measure", "light", .5, 0, None, None)
+    async with asyncio.timeout(5):
+        report = await run.run_traffic("http://127.0.0.1:31337", [arrival], 1, tmp_path, None, 0, 1,
+                                      origin_ns=1_000_000_000)
     calibrate.hash_evidence(tmp_path)
-    await asyncio.sleep(0)
     row = json.loads((tmp_path / "requests.jsonl").read_text())
     assert row["actual_send_monotonic"] is None
+    assert row["planned_monotonic"] < report["measurement_end"] < row["terminal_monotonic"]
     assert row["error"] == "schedule_window_elapsed"
     assert report["invalid_reasons"] == ["schedule_window_elapsed"]
     assert "requests.jsonl" in inputs.verify_index(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_standalone_cutoff_inside_request_task_and_inflight_drain(tmp_path, monkeypatch):
+async def test_standalone_cutoff_inside_request_task_and_inflight_drain(tmp_path, monkeypatch, controlled_traffic_clock):
+    clock = controlled_traffic_clock
     client_class = httpx.AsyncClient
+    origin = 1.0
+    request_sent = asyncio.Event()
+    cutoff_reached = asyncio.Event()
+    advance = run.asyncio.sleep
+
+    async def sleep(delay):
+        if clock.now == origin:
+            await request_sent.wait()
+            await advance(delay)
+            cutoff_reached.set()
+        else:
+            await advance(delay)
 
     async def request_handler(request):
-        await asyncio.sleep(.05)
+        assert not request_sent.is_set(), "another request reached the mock transport"
+        request_sent.set()
+        await cutoff_reached.wait()
+        clock.now += 1.0
         return httpx.Response(200, json={"status": "ok"})
 
     def client(**kwargs):
         return client_class(**kwargs, transport=httpx.MockTransport(request_handler))
 
+    monkeypatch.setattr(run.asyncio, "sleep", sleep)
     monkeypatch.setattr(run.httpx, "AsyncClient", client)
     arrival = run.Arrival("measurelight-0", "measure", "light", 0, 0, None, None)
-    report = await run.run_traffic("http://127.0.0.1:31337", [arrival], 1, tmp_path, None, 0, .03,
-                                  origin_ns=time.monotonic_ns() + 10_000_000)
+    url = "http://127.0.0.1:31337"
+    async with asyncio.timeout(5):
+        report = await run.run_traffic(url, [arrival], 1, tmp_path, None, 0, 1,
+                                      origin_ns=int(origin * 1_000_000_000))
     row = json.loads((tmp_path / "requests.jsonl").read_text())
     assert row["actual_send_monotonic"] < report["measurement_end"] < row["terminal_monotonic"]
     assert row["outcome"] == "correct_success" and report["invalid_reasons"] == []
-    async with client_class() as mock_client:
-        now = asyncio.get_running_loop().time()
+    async with client(base_url=url) as mock_client:
+        now = clock.now
         unsent = await run.request_one(mock_client, arrival, now, cutoff=now)
     assert unsent["actual_send_monotonic"] is None and unsent["error"] == "schedule_window_elapsed"
 

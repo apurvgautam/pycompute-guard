@@ -30,7 +30,7 @@ def test_wheel_extra_requirements(wheel: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         (name,) = (name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(name))
-    assert metadata["Version"] == "0.3.0"
+    assert metadata["Version"] == "0.4.0"
     assert {"shared", "coordinator"} <= set(metadata.get_all("Provides-Extra", []))
     requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
 
@@ -44,6 +44,7 @@ def test_wheel_extra_requirements(wheel: Path) -> None:
     assert selected("") == {}
     assert selected("shared") == {"httpx": "<0.29,>=0.28"}
     assert selected("coordinator") == {"h11": "<0.17,>=0.16", "httpx": "<0.29,>=0.28"}
+    assert selected("prometheus") == {"prometheus-client": "<1,>=0.25"}
     assert selected("dev")["httpx"] == "<0.29,>=0.28"
 
 

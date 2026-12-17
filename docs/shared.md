@@ -307,6 +307,78 @@ App close can wait indefinitely for backend retirement or reconciliation;
 timing out a close wait never certifies clean shutdown. If normal drain
 fails, retain state and follow the operator recovery requirements below.
 
+### Configuration and doctor recommendations
+
+Use `config` to see the validated budget selected for the current calling
+context. Use `doctor` to check that budget and the available CPU context.
+Both commands accept the `inspect` flags `--max-workers`, `--max-queue`,
+`--queue-timeout`, and `--response-timeout`. Durations are in seconds,
+and `none` requests an unlimited deadline.
+
+```sh
+pycompute-guard config --max-queue 4 --response-timeout none --json
+pycompute-guard doctor --json
+```
+
+The `config` result has `context` set to `inspection` and a `budget`
+with integer `max_workers` and `max_queue`, `queue_timeout` and
+`response_timeout` in seconds or null, and `workers_origin` and
+`queue_origin` set to `auto` or `manual`. A null timeout represents an
+unlimited deadline. The local `doctor` result has the same `context` and
+`checks` for `budget`, `cpu_context`, `launcher`, and `workers`. Each
+check is `ok` or `unknown`. CPU context is `ok` when discovery is complete
+and an effective ceiling is known. The launcher and worker checks are
+`unknown` in the calling inspection context. Both commands include
+`recommendations` in this order when applicable.
+
+- `VERIFY_LAUNCH_CONTEXT` asks the operator to verify CPU constraints in
+  the launch context when CPU discovery is incomplete or the ceiling is unknown.
+- `REVIEW_MANUAL_WORKER_LIMIT` asks the operator to review an explicit worker count.
+- `VERIFY_RUNTIME_WORKERS` asks the operator to verify actual worker constraints.
+
+`coordinator doctor` reads one authenticated status snapshot from the
+numeric observer HTTPS authority. With no `--slot-id`, an admin credential
+reads aggregate status and a slot credential reads its enrolled slot.
+Supply `--slot-id ID` to select an enrolled slot as admin or to explicitly
+select the caller's own slot with its slot credential.
+
+```sh
+pycompute-guard coordinator doctor --observe-url "$OBSERVE_URL" \
+  --domain-id "$DOMAIN_ID" --ca-file "$CA_FILE" \
+  --credential-file "$ADMIN_CREDENTIAL_FILE" --json
+```
+
+The result contains `context` (`aggregate` or `slot`), `readiness`
+(`READY`, `DRAINING`, or `UNAVAILABLE`), `counts` (`charged`, `queued`,
+and `uncertain`, each an integer or null), and `recovery_hint` with its
+corresponding `recommendations`.
+
+| `recovery_hint` | Recommendation |
+| --- | --- |
+| `NONE` | Empty list |
+| `RETAIN_RECONCILE` | `WAIT_FOR_RECONCILIATION` |
+| `VERIFY_CONTAINMENT` | `VERIFY_CONTAINMENT` |
+| `FULL_DOMAIN_RECOVERY` | `FOLLOW_DOMAIN_RECOVERY_RUNBOOK` |
+
+`charged` includes `uncertain`. Use `coordinator status` and `coordinator
+projects` for operational identifiers and pagination. Follow the recovery
+procedure below when investigating a containment or recovery recommendation.
+
+Each recommendation command accepts `--json` on both `pycompute-guard`
+and `python -m pycompute_guard`. The single stdout object has integer
+`schema_version` set to `1`, `command` set to `config`, `doctor`, or
+`coordinator_doctor`, `status` set to `ok` or `error`, a `result` object or
+null, and `error` set to null or `{"code":"ENUM"}`. Human output renders
+null values as `unknown`.
+
+Successful observations exit 0, including local `unknown` checks and
+verified `DRAINING`. Verified `UNAVAILABLE` exits 1 and includes the
+projected result when available. Denied or failed observations have a null
+result. Invalid configuration, a missing dependency, wire validation
+errors (`INVALID_REQUEST`, `BODY_TOO_LARGE`, `HEADERS_TOO_LARGE`,
+`UNSUPPORTED_MEDIA`), and syntax errors exit 2. Syntax errors use a fixed
+stderr message. Other diagnostic and wire errors exit 1.
+
 ## Operator-only recovery — not an automatic failover path
 
 The ledger retains capacity for unresolved work. The library never infers death, forcibly terminates user work to release

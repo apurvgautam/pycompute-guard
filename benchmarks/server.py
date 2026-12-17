@@ -229,16 +229,26 @@ def build_app(args: argparse.Namespace) -> FastAPI:
                 raise ValueError("invalid calibrated trace input")
             frozen_trace[row["id"]] = (n, operand, size)
     work = observed_calibrated_work if frozen_trace is not None else observed_work
+    collection_window = getattr(args, "collection_window_ns", None)
+    if collection_window is not None and args.mode != "protected":
+        raise ValueError("Telemetry comparison requires protected standalone mode")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         guard = None
         direct = None
         collector = None
+        scrapes = None
         if args.mode == "protected":
-            guard = ComputeGuard(GuardConfig(max_workers=args.slots, max_queue=args.queue,
-                                             queue_timeout=None if args.policy_off else 1.0,
-                                             response_timeout=None if args.policy_off else 3.0))
+            if collection_window is not None:
+                from benchmarks.telemetry_scrape import GuardScrapes
+
+                scrapes = GuardScrapes(collection_window, output / "prometheus.jsonl")
+            config = GuardConfig(max_workers=args.slots, max_queue=args.queue,
+                                 queue_timeout=None if args.policy_off else 1.0,
+                                 response_timeout=None if args.policy_off else 3.0)
+            guard = (ComputeGuard(config) if scrapes is None
+                     else ComputeGuard(config, telemetry=scrapes.collector))
             collector = Collector(output)
             guard._trace = collector.trace
             try:
@@ -246,6 +256,8 @@ def build_app(args: argparse.Namespace) -> FastAPI:
             except BaseException:
                 await collector.finish()
                 raise
+            if scrapes is not None:
+                scrapes.start()
             app.state.adapter = FastAPIAdapter(guard)
             # Public resource diagnostics are distinct from the private owner trace.
             (output / "guard-resources.json").write_text(json.dumps(asdict(guard.resources), default=str, indent=2))
@@ -276,6 +288,8 @@ def build_app(args: argparse.Namespace) -> FastAPI:
                     await collector.finish()
             if direct is not None:
                 await direct.close()
+            if scrapes is not None:
+                await scrapes.join()
             event(log, "closed", "server")
 
     app = FastAPI(lifespan=lifespan)
@@ -342,6 +356,7 @@ def main() -> None:
     parser.add_argument("--policy-off", action="store_true")
     parser.add_argument("--calibrated-trace", type=Path)
     parser.add_argument("--trace-sha256")
+    parser.add_argument("--collection-window-ns", nargs=2, type=int, metavar=("ORIGIN", "END"))
     args = parser.parse_args()
     if (args.calibrated_trace is None) != (args.trace_sha256 is None):
         parser.error("calibrated trace and hash must be supplied together")

@@ -133,6 +133,11 @@ is diagnostic, not a memory budget.
 Inspect in the same environment as the application and let guard startup
 revalidate the budget. See the [API design](docs/design/05-api.md) for details.
 
+The Phase 4 checkout adds `pycompute-guard config --json` for the selected
+budget and `pycompute-guard doctor --json` for checks in the current launch
+context. The optional [Prometheus integration](docs/observability.md) tracks
+Guard outcomes, reservations and admission time in a dedicated registry.
+
 ## Local development
 
 ```sh

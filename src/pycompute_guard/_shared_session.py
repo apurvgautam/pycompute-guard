@@ -136,7 +136,7 @@ class _SharedSession:
             lane.trace_key = _SharedLaneKey(lane.number, seq, wait_ms)
         lane.record = record
         self.claims[record] = lane
-        self.guard._reserve(record)
+        self.guard._reserve(record, time=now, immediate=mode is not AdmissionMode.WAIT)
         self.guard._event("shared_preclaim", record, mode.name, time=now)
         self.guard._shared_event("claim", record,
                                  "ordinary" if mode is AdmissionMode.WAIT else (
@@ -148,11 +148,15 @@ class _SharedSession:
             self.stop()
         self.drive()
 
-    def stop(self) -> None:
+    def stop(self, *, abandoned_at: float | None = None) -> None:
         """Irreversible stop; registration remains available for proven CLOSE."""
         if self._gate.state is not _GateState.STOPPED:
             was_open = self.gate
+            if was_open and abandoned_at is None and self.guard._telemetry is not None:
+                abandoned_at = self.loop.time()
             self._gate.stop()
+            if self.guard._telemetry is not None:
+                self.guard._metric("state")
             if self._driver is not None:
                 self._driver.begin_close()
             for lane in self.lanes:
@@ -160,7 +164,7 @@ class _SharedSession:
                     self._cancel_timer(lane)
             if was_open:
                 self.guard._shared_event("admission_stopped")
-                self.guard._stop_admission(graceful=True)
+                self.guard._stop_admission(graceful=True, abandoned_at=abandoned_at)
         self.changed.set()
 
     def _uncertainty(self, lane: _Lane | None = None) -> None:
@@ -174,12 +178,15 @@ class _SharedSession:
             self.stop()
             return
         was_open = self.gate
+        abandoned_at = self.loop.time() if was_open and self.guard._telemetry is not None else None
         epoch = self._gate.observe_uncertainty()
         if epoch is None:
             return
+        if self.guard._telemetry is not None:
+            self.guard._metric("state")
         if was_open:
             self.guard._shared_event("admission_stopped")
-            self.guard._stop_admission(graceful=True)
+            self.guard._stop_admission(graceful=True, abandoned_at=abandoned_at)
         self._driver.request_reconciliation(epoch, self._status)
         self.changed.set()
 
@@ -264,6 +271,8 @@ class _SharedSession:
                         and lane.history.proof is None and lane.attempt is None and lane.timer is None
                         for lane in self.lanes)
             )):
+                if self.guard._telemetry is not None:
+                    self.guard._metric("state")
                 self.guard._shared_event("admission_reopened")
                 self.changed.set()
 
@@ -375,7 +384,7 @@ class _SharedSession:
         # any terminal reply or grant. This can permanently disarm the claim.
         if record is not None and not record.result.done() and (error := record.expiry(now)) is not None:
             self.guard._deliver(record, error=error, time=now)
-            self.guard._withdraw(record)
+            self.guard._withdraw(record, time=now)
         # First observation of a restart/shutdown disposition invalidates
         # the scan. An already known, still-charged uncertain GRANTED can
         # subsequently attest running work, never authorize a new handoff.
@@ -427,10 +436,12 @@ class _SharedSession:
                 self._uncertainty(lane)
             if observation is _LaneObservation.AUTHORIZED:
                 assert record is not None
-                self.guard._remove_waiting(record, "grant_applied")
+                self.guard._remove_waiting(record, "grant_applied", publish=False)
                 authorized = self.guard._authorize_dispatch(record, time=now)
                 assert authorized
                 if authorized:
+                    if self.guard._telemetry is not None:
+                        self.guard._metric("grant", record, time=now)
                     self.guard._shared_event("grant_applied", record, observed_at=now, lane=lane.trace_key, rpc_attempt=lane.trace_rpc,
                                              operation=attempt.request.operation.name, row_state="GRANTED")
             elif observation is _LaneObservation.TERMINAL_ACK:
@@ -445,7 +456,7 @@ class _SharedSession:
                     else:
                         error = self.guard._unavailable()
                     self.guard._deliver(record, error=error, time=now)
-                    self.guard._retired(record, _RetirementProof.NOT_SUBMITTED, "remote_terminal")
+                    self.guard._retired(record, _RetirementProof.NOT_SUBMITTED, "remote_terminal", time=now)
         self.guard._advance()
 
     def _joined(self, lane: _Lane, attempt: _LaneAttempt, task: asyncio.Task[bool]) -> None:

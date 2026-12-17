@@ -3,7 +3,7 @@
 # test suites in the checkout; none are needed to build or use the library.
 include LICENSE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include IMPLEMENTATION_PLAN.md
-include docs/fastapi.md docs/shared.md
+include docs/fastapi.md docs/observability.md docs/shared.md
 include docs/design/01-ecosystem.md
 include docs/design/02-resources.md
 include docs/design/03-execution.md
@@ -17,6 +17,7 @@ include docs/design/08-coordinator-state.md
 include docs/design/08-coordinator-transport.md
 include docs/design/09-shared-functional-release-scope.md
 include docs/design/10-advanced-resource-sharing.md
+include docs/design/11-observability.md
 # Explicit reviewed static example allowlist: no recursive directory globs.
 # Include the hybrid example's offline check because its guide invokes it.
 include examples/standalone.py examples/fastapi_app.py

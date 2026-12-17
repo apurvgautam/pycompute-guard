@@ -18,6 +18,7 @@ from ._coordinator_protocol import (
     _json_value, build_request, encode_request, parse_recovery_request_file,
 )
 from ._coordinator_tls import build_client_tls_context
+from ._diagnostic_cli import emit_human_result, emit_json
 from .errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 _COMMANDS = {
     "status": Operation.STATUS,
     "projects": Operation.PROJECTS,
+    "doctor": Operation.STATUS,
     "fence": Operation.FENCE,
     "recover": Operation.RECOVER,
 }
@@ -34,6 +36,12 @@ _VALIDATION_ERRORS = frozenset({
     ErrorCode.INVALID_REQUEST, ErrorCode.BODY_TOO_LARGE,
     ErrorCode.HEADERS_TOO_LARGE, ErrorCode.UNSUPPORTED_MEDIA,
 })
+_RECOVERY_RECOMMENDATIONS = {
+    "NONE": None,
+    "RETAIN_RECONCILE": "WAIT_FOR_RECONCILIATION",
+    "VERIFY_CONTAINMENT": "VERIFY_CONTAINMENT",
+    "FULL_DOMAIN_RECOVERY": "FOLLOW_DOMAIN_RECOVERY_RUNBOOK",
+}
 
 
 def _count(value: object, default: int | None = None) -> int:
@@ -54,7 +62,9 @@ def _policy() -> ProtectedFilePolicy:
 def _request(command: str, args: argparse.Namespace, domain_id: str) -> Request:
     operation = _COMMANDS[command]
     fields: dict[str, object] = {"domain_id": domain_id}
-    if operation == Operation.STATUS:
+    if command == "doctor":
+        fields.update(slot_id=getattr(args, "slot_id", None), after_lane=0, limit=1)
+    elif operation == Operation.STATUS:
         fields.update(slot_id=getattr(args, "slot_id", None),
                       after_lane=_count(getattr(args, "after_lane", None), 0),
                       limit=_count(getattr(args, "limit", None), 8))
@@ -81,17 +91,35 @@ def _human_value(value: WireValue) -> str:
     return json.dumps(_json_value(value), allow_nan=False, sort_keys=True)
 
 
+def _doctor_result(result: Result) -> dict[str, object]:
+    fields = result.fields
+    hint = fields["recovery_hint"]
+    recommendation = _RECOVERY_RECOMMENDATIONS[str(hint)]
+    return {
+        "context": fields["scope"],
+        "readiness": fields["readiness"],
+        "counts": {
+            "charged": fields["active"],
+            "queued": fields["queued"],
+            "uncertain": fields["uncertain"],
+        },
+        "recovery_hint": hint,
+        "recommendations": [recommendation] if recommendation is not None else [],
+    }
+
+
 def _emit(command: str, *, machine: bool, result: Result | None, error: str | None,
           exit_code: int) -> int:
+    projection = _doctor_result(result) if command == "doctor" and result is not None else None
     if machine:
-        print(json.dumps({
-            "schema_version": 1, "command": command,
-            "status": "ok" if error is None else "error",
-            "result": _json_value(result.fields) if result is not None else None,
-            "error": None if error is None else {"code": error},
-        }, allow_nan=False))
+        if command == "doctor":
+            emit_json("coordinator_doctor", projection, error)
+        else:
+            emit_json(command, _json_value(result.fields) if result is not None else None, error)
     else:
-        if result is not None:
+        if projection is not None:
+            emit_human_result(projection)
+        elif result is not None:
             print(f"Coordinator {command} snapshot/outcome:")
             for key, value in result.fields.items():
                 print(f"  {key}: {_human_value(value)}")

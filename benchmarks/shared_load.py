@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from benchmarks import calibrate, inputs, shared_coordinator, shared_matrix
-from benchmarks.run import Arrival, OUTCOMES, append_json, distribution, status_outcome
+from benchmarks.run import Arrival, OUTCOMES, _sleep_until, append_json, distribution, status_outcome
 from benchmarks.workload import expected_checksum
 
 PROJECTS = shared_matrix.PROJECTS
@@ -413,16 +413,8 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "latency_by_outcome": metrics}
 
 
-async def _sleep_until(loop: asyncio.AbstractEventLoop, due: float) -> None:
-    """Wait for the actual monotonic deadline, even on an early timer wake."""
-    # Preserve the event-loop yield when already due. If the timer woke early,
-    # await another positive sleep rather than busy-waiting on the clock.
-    await asyncio.sleep(max(0, due - loop.time()))
-    while (remaining := due - loop.time()) > 0:
-        await asyncio.sleep(max(.001, remaining))
-
-
-async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: Path) -> dict[str, Any]:
+async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: Path, *,
+                      origin_ns: int | None = None) -> dict[str, Any]:
     """Replay a pre-frozen trace. Callers must own and already run the fixtures.
 
     No service startup, discovery, readiness probes, retries, drain or remote
@@ -430,14 +422,17 @@ async def run_traffic(endpoints: dict[str, str], trace_directory: Path, output: 
     """
     endpoints = validate_endpoints(endpoints)
     trace, manifest = load_trace(trace_directory)
-    return await _run_frozen_traffic(endpoints, trace, manifest, output)
+    return await _run_frozen_traffic(endpoints, trace, manifest, output, origin_ns=origin_ns)
 
 
 async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArrival],
                               manifest: dict[str, Any], output: Path, *,
                               weighted_runtime: dict[str, Any] | None = None,
-                              output_fd: int | None = None) -> dict[str, Any]:
+                              output_fd: int | None = None,
+                              origin_ns: int | None = None) -> dict[str, Any]:
     """Send traffic after the caller independently validates the runtime and endpoints."""
+    if origin_ns is not None and (type(origin_ns) is not int or origin_ns <= time.monotonic_ns()):
+        raise ValueError("The trial origin must be a future same-host monotonic timestamp")
     settings = manifest["settings"]
     cap = settings["cap"]
     if output_fd is None:
@@ -450,8 +445,11 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
             with shared_coordinator._open_evidence_file(output_fd, filename) as stream:
                 stream.write(shared_matrix.json_bytes(value).decode("utf-8"))
 
-    purpose = ("weighted mode 5 client observation" if weighted_runtime is not None
-               else "local fixture client observation, not reference")
+    purpose = "local fixture client observation, not reference"
+    if weighted_runtime is not None:
+        purpose = "weighted mode 5 client observation"
+    elif origin_ns is not None:
+        purpose = "P4-G paired telemetry client observation"
     write_evidence("manifest.json", {"schema_version": 1, "purpose": purpose,
                                      "reference_certified": False, "trace_sha256": manifest["trace_sha256"],
                                      "settings": settings, "endpoints": endpoints,
@@ -492,7 +490,7 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
                                                                     keepalive_expiry=5))
             clients[project] = await stack.enter_async_context(
                 httpx.AsyncClient(transport=transport, timeout=None, follow_redirects=False, trust_env=False))
-        origin = loop.time() + .25
+        origin = loop.time() + .25 if origin_ns is None else origin_ns / 1_000_000_000
         cpu_start = time.process_time()
         end = origin + settings["warmup"] + settings["duration"]
         try:
@@ -520,7 +518,7 @@ async def _run_frozen_traffic(endpoints: dict[str, str], trace: list[ProjectArri
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
-        elapsed = loop.time() - (origin - .25)
+        elapsed = loop.time() - (origin - .25 if origin_ns is None else origin)
         cpu_seconds = time.process_time() - cpu_start
     invalid = []
     if any(r["outcome"] == "unsent_safety_cap" for r in rows):

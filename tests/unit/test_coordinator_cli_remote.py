@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import tempfile
 import shutil
 import ssl
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from pycompute_guard import cli
 from pycompute_guard import _coordinator_cli_remote as remote
 from pycompute_guard._coordinator_files import FileIdentity, FileKind, OpenedFile, ProtectedFilePolicy
 from pycompute_guard._coordinator_protocol import (
@@ -289,8 +291,117 @@ async def test_unavailable_snapshot_preserves_unknown_counts_not_success(provisi
         assert "UNAVAILABLE" in output.err
 
 
+def doctor_argv(ports, *, machine=True, slot_id=None):
+    invocation = args("doctor", ports)
+    argv = [
+        "coordinator", "doctor", "--observe-url", invocation.observe_url,
+        "--domain-id", DOMAIN, "--ca-file", invocation.ca_file,
+        "--credential-file", invocation.credential_file,
+    ]
+    if machine:
+        argv.append("--json")
+    if slot_id is not None:
+        argv.extend(("--slot-id", slot_id))
+    return argv
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,slot_id,scope,hint,recommendations,readiness,charged,exit_code", [
+    (status(aggregate=True), None, "aggregate", "NONE", [], "READY", 1, 0),
+    (status(slot_id="private-slot", project_id="private-project", recovery_hint="VERIFY_CONTAINMENT"),
+     None, "slot", "VERIFY_CONTAINMENT", ["VERIFY_CONTAINMENT"], "READY", 1, 0),
+    (status(slot_id="private-slot", readiness="DRAINING", recovery_hint="RETAIN_RECONCILE"),
+     "private-slot", "slot", "RETAIN_RECONCILE", ["WAIT_FOR_RECONCILIATION"], "DRAINING", 1, 0),
+    (status(aggregate=True, readiness="UNAVAILABLE", recovery_hint="FULL_DOMAIN_RECOVERY"),
+     None, "aggregate", "FULL_DOMAIN_RECOVERY", ["FOLLOW_DOMAIN_RECOVERY_RUNBOOK"], "UNAVAILABLE", 1, 1),
+    (status(aggregate=True, readiness="UNAVAILABLE", recovery_hint="RETAIN_RECONCILE",
+            active=None, queued=None, uncertain=None, oldest_grant_age_ms=None),
+     None, "aggregate", "RETAIN_RECONCILE", ["WAIT_FOR_RECONCILIATION"], "UNAVAILABLE", None, 1),
+])
+async def test_doctor_projects_one_verified_status(
+    provisioned, capsys, caplog, reply, slot_id, scope, hint, recommendations,
+    readiness, charged, exit_code,
+):
+    context, files = provisioned
+
+    async def respond(request, writer):
+        writer.write(encoded_reply(reply))
+        await writer.drain()
+
+    with caplog.at_level(logging.DEBUG):
+        async with endpoints(context, respond) as (ports, seen):
+            code = await asyncio.to_thread(cli.main, doctor_argv(ports, slot_id=slot_id))
+    out = capsys.readouterr()
+    assert code == exit_code and not out.err and len(out.out.splitlines()) == 1
+    assert json.loads(out.out) == {
+        "schema_version": 1, "command": "coordinator_doctor",
+        "status": "ok" if exit_code == 0 else "error",
+        "error": None if exit_code == 0 else {"code": "UNAVAILABLE"},
+        "result": {"context": scope, "readiness": readiness, "recovery_hint": hint,
+                   "counts": {"charged": charged, "queued": 0 if charged is not None else None,
+                              "uncertain": 0 if charged is not None else None},
+                   "recommendations": recommendations},
+    }
+    assert files == ["ca", "token"] and len(seen) == 1
+    assert (seen[0].endpoint, seen[0].path) == (1, Operation.STATUS.value)
+    assert seen[0].headers[b"authorization"] == b"Bearer " + CREDENTIAL
+    assert json.loads(seen[0].body) == {"domain_id": DOMAIN, "slot_id": slot_id, "after_lane": 0, "limit": 1}
+    for sentinel in (DOMAIN, "private-slot", "private-project", CREDENTIAL.decode(),
+                     *PATHS.values(), f"https://127.0.0.1:{ports[1]}"):
+        assert sentinel not in out.out + out.err + caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,code,error", [
+    (ErrorCode.DENIED, 1, "DENIED"), (ErrorCode.UNAVAILABLE, 1, "UNAVAILABLE"),
+    (ErrorCode.INVALID_REQUEST, 2, "INVALID_REQUEST"), (ErrorCode.BODY_TOO_LARGE, 2, "BODY_TOO_LARGE"),
+    (ErrorCode.HEADERS_TOO_LARGE, 2, "HEADERS_TOO_LARGE"), (ErrorCode.UNSUPPORTED_MEDIA, 2, "UNSUPPORTED_MEDIA"),
+    (status(aggregate=True), 1, "PROTOCOL_ERROR"),
+    (status(slot_id="different-slot"), 1, "PROTOCOL_ERROR"),
+    (status(slot_id="private-slot", domain_id="f" * 32), 1, "PROTOCOL_ERROR"),
+])
+async def test_doctor_rejects_failed_or_mismatched_observation(provisioned, capsys, reply, code, error):
+    context, _ = provisioned
+
+    async def respond(request, writer):
+        writer.write(encoded_reply(reply))
+        await writer.drain()
+
+    async with endpoints(context, respond) as (ports, seen):
+        actual = await asyncio.to_thread(cli.main, doctor_argv(ports, slot_id="private-slot"))
+    out = capsys.readouterr()
+    assert actual == code and len(seen) == 1 and not out.err
+    assert json.loads(out.out) == {
+        "schema_version": 1, "command": "coordinator_doctor", "status": "error",
+        "result": None, "error": {"code": error},
+    }
+
+
+@pytest.mark.asyncio
+async def test_doctor_human_unknown_counts_use_fixed_vocabulary(provisioned, capsys):
+    context, _ = provisioned
+    reply = status(aggregate=True, readiness="UNAVAILABLE", recovery_hint="RETAIN_RECONCILE",
+                   active=None, queued=None, uncertain=None, oldest_grant_age_ms=None)
+
+    async def respond(request, writer):
+        writer.write(encoded_reply(reply))
+        await writer.drain()
+
+    async with endpoints(context, respond) as (ports, seen):
+        code = await asyncio.to_thread(cli.main, doctor_argv(ports, machine=False))
+    out = capsys.readouterr()
+    assert code == 1 and len(seen) == 1
+    assert out.out.splitlines() == [
+        "context: aggregate", "readiness: UNAVAILABLE", "counts.charged: unknown",
+        "counts.queued: unknown", "counts.uncertain: unknown", "recovery_hint: RETAIN_RECONCILE",
+        "recommendations: WAIT_FOR_RECONCILIATION",
+    ]
+    assert out.err == "pycompute-guard: UNAVAILABLE\n"
+
+
+@pytest.mark.parametrize("command", ["status", "doctor"])
 @pytest.mark.parametrize("missing", ["httpx", "unrelated_module"])
-def test_optional_dependency_is_distinguished_without_raw_import_details(monkeypatch, capsys, missing):
+def test_optional_dependency_is_distinguished_without_raw_import_details(monkeypatch, capsys, missing, command):
     import builtins
     original = builtins.__import__
 
@@ -300,7 +411,7 @@ def test_optional_dependency_is_distinguished_without_raw_import_details(monkeyp
         return original(name, *positional, **keyword)
 
     monkeypatch.setattr(builtins, "__import__", import_module)
-    actual = remote.run_remote(args("status", (1, 2, 3), json=False))
+    actual = remote.run_remote(args(command, (1, 2, 3), json=False))
     output = capsys.readouterr()
     assert not output.out
     assert "private details" not in output.err

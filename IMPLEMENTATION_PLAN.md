@@ -151,11 +151,19 @@ sets the functional release scope for v0.3.0.
 
 **Models:** Sol for telemetry and CLI implementation. Terra for operator-facing verification and any approved dashboard work. Sol independently verifies correctness and overhead. **Work:** P4-01 through P4-04.
 
-1. Define metrics, units, label cardinality, diagnostic permissions, and overhead budget. Add optional Prometheus support and project-level reporting. Maintain base installation and execution behavior when extras are absent.
-2. Add advanced CLI diagnostics and configuration recommendations. Evaluate the proposed `config` and `doctor` commands and define versioned machine-readable output for approved commands. Scope a dashboard only if approved after the CLI and metrics pass verification.
-3. Exercise representative traffic, overload, worker failure, coordinator loss, and recovery. Verify counters and durations against known events, output compatibility, permissions, and instrumentation overhead.
+The working baseline is `b07885f`, after publication of [v0.3.0](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.3.0). The [approved D-06 design](docs/design/11-observability.md) applies to the established standalone and shared deployment profiles. The experimental Phase 3 options retain their [P3-G qualification requirements](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance).
 
-**Exit gate.** Metrics and diagnostics match known task and permit transitions. Sensitive values stay out of output. Installation without observability extras passes. Overhead and cardinality meet approved bounds, and the evidence is included in release materials.
+| Work | Depends on | Implementation and checks |
+| --- | --- | --- |
+| P4-01 | Published P3-R functional baseline | Draft and independently review `docs/design/11-observability.md`. Accept the metric event boundaries, units, series cap, access rules, diagnostic schemas and overhead protocol under D-06 before runtime work starts. |
+| P4-02 | P4-01 | Add optional Prometheus collection and project reporting. Own the collector, Guard and shared transition hooks, and any approved coordinator observation changes. Exercise admission, grant, overload, cancellation, fault, restart and retirement fixtures against independently witnessed transitions. Verify bounded exposition, authorized access and clean core and extra installs. Own the optional dependency change in `pyproject.toml`. |
+| P4-03 | P4-01 | Add read-only diagnostics and recommendations. Own CLI handlers, schema tests and operator examples. Verify existing command compatibility, strict parsing, sanitized output and unchanged remote role scope. Coordinate shared coordinator surfaces with P4-02 before parallel edits. |
+| P4-04 | P4-02 and P4-03 | Own the paired overhead harness, qualification runs and release artifacts. Freeze the candidate, reference rate and arrival inputs before enabled/disabled comparisons. Verify the supported runtime and deployment matrix. Include the approved design and operator docs in the source distribution. Build from clean source, check the wheel and sdist with strict Twine, install each in a fresh environment and record SHA-256 hashes. |
+| P4-G | P4-01–P4-04 | A fresh auditor checks the cumulative candidate, the published support claims, access boundaries, exact functional evidence, overhead protocol and artifact provenance. Record D-08 for the exact verified artifacts and channel before publication. |
+
+Use the existing `tests/unit/test_guard_trace.py`, `tests/unit/test_shared_admission.py`, `tests/integration/test_shared_traces_service.py`, `tests/integration/test_coordinator_service.py`, `tests/unit/test_cli.py` and `tests/packaging/` suites as regression checks alongside the new contract fixtures. Run platform-dependent checks on their supported CI or deployment runners. Mac and the two-CPU Linux arm64 VM can support functional checks. The [P4-G reference protocol](docs/design/06-validation-roadmap.md#4-proposed-measurable-phase-gates-19) requires the verified four-CPU application envelope in native and Compose, isolated load generation, and an otherwise idle Linux x86-64 host with at least eight logical CPUs and 16 GiB. No qualifying host has been identified. P4-02, P4-03 and preparation of the paired harness can proceed under the D-06 approval recorded on 2026-12-17 while the host is pending.
+
+The initial proposal covers metrics and CLI diagnostics. Any dashboard requires a separate scope decision after their verification.
 
 ## Phase 5 — Ecosystem expansion
 

@@ -12,6 +12,7 @@ import sys
 import time
 from typing import Never, Sequence
 
+from ._diagnostic_cli import emit_human_result, emit_json
 from .config import GuardConfig, deadline
 from .errors import ConfigurationError
 from .resources import ResourceReport, inspect_resources
@@ -60,18 +61,19 @@ def _coordinator_options(parent: argparse.ArgumentParser) -> None:
     for name, description in (
         ("status", "Read one authenticated committed snapshot; self for slots, aggregate for admin by default."),
         ("projects", "Read one admin-only page of project summaries."),
+        ("doctor", "Check one authenticated committed status snapshot and recommend operator actions."),
         ("fence", "Admin-only fence of one slot generation; does not release charges."),
         ("recover", recovery_note),
     ):
         remote = commands.add_parser(name, allow_abbrev=False, help=description, description=description)
-        origin_flag = "--observe-url" if name in ("status", "projects") else "--settlement-url"
+        origin_flag = "--observe-url" if name in ("status", "projects", "doctor") else "--settlement-url"
         for flag, metavar in ((origin_flag, "URL"), ("--domain-id", "ID"),
                                ("--ca-file", "FILE"), ("--credential-file", "FILE")):
             remote.add_argument(flag, action=_Once, default=argparse.SUPPRESS,
                                 required=True, metavar=metavar)
         remote.add_argument("--json", action=_Once, nargs=0, default=argparse.SUPPRESS,
                             help="Emit schema version 1 JSON.")
-        if name in ("status", "fence"):
+        if name in ("status", "doctor", "fence"):
             remote.add_argument("--slot-id", action=_Once, default=argparse.SUPPRESS,
                                 required=name == "fence", metavar="ID")
         if name in ("status", "projects"):
@@ -83,7 +85,7 @@ def _coordinator_options(parent: argparse.ArgumentParser) -> None:
         elif name == "fence":
             remote.add_argument("--generation", action=_Once, default=argparse.SUPPRESS,
                                 required=True, metavar="N")
-        else:
+        elif name == "recover":
             remote.add_argument("--request-file", action=_Once, default=argparse.SUPPRESS,
                                 required=True, metavar="FILE",
                                 help="Protected, externally verified exact-scope recovery request.")
@@ -94,12 +96,17 @@ def _parser(tool_version: str) -> argparse.ArgumentParser:
                      description="Read-only CPU and memory resource diagnostics and explicit coordinator commands.")
     parser.add_argument("--version", action="version", version=f"{_PROG} {tool_version}")
     sub = parser.add_subparsers(dest="command", required=True)
-    inspect = sub.add_parser("inspect", allow_abbrev=False, help="Inspect current execution context.")
-    inspect.add_argument("--json", action=_Once, nargs=0, default=argparse.SUPPRESS,
-                         help="Emit schema version 1 JSON.")
-    for name in ("max-workers", "max-queue", "queue-timeout", "response-timeout"):
-        inspect.add_argument(f"--{name}", action=_Once, default=argparse.SUPPRESS,
-                             metavar="N" if name.startswith("max") else "SECONDS|none")
+    for command, help_text in (
+        ("inspect", "Inspect current execution context."),
+        ("config", "Recommend a task budget for the current inspection context."),
+        ("doctor", "Check the task budget and current inspection context."),
+    ):
+        local = sub.add_parser(command, allow_abbrev=False, help=help_text)
+        local.add_argument("--json", action=_Once, nargs=0, default=argparse.SUPPRESS,
+                           help="Emit schema version 1 JSON.")
+        for name in ("max-workers", "max-queue", "queue-timeout", "response-timeout"):
+            local.add_argument(f"--{name}", action=_Once, default=argparse.SUPPRESS,
+                               metavar="N" if name.startswith("max") else "SECONDS|none")
     coordinator = sub.add_parser("coordinator", allow_abbrev=False,
                                  help="Explicit coordinator service, diagnostics and maintenance.")
     _coordinator_options(coordinator)
@@ -139,6 +146,55 @@ def _config(args: argparse.Namespace) -> GuardConfig:
         queue_timeout=_duration(getattr(args, "queue_timeout", None), defaults.queue_timeout),
         response_timeout=_duration(getattr(args, "response_timeout", None), defaults.response_timeout),
     )
+
+
+def _recommendation_result(command: str, report: ResourceReport) -> dict[str, object]:
+    budget = report.budget
+    if budget is None:
+        raise RuntimeError("No validated inspection budget")
+    cpu_known = report.cpu.complete and report.cpu.effective_ceiling is not None
+    recommendations = []
+    if not cpu_known:
+        recommendations.append("VERIFY_LAUNCH_CONTEXT")
+    if budget.workers_origin == "manual":
+        recommendations.append("REVIEW_MANUAL_WORKER_LIMIT")
+    recommendations.append("VERIFY_RUNTIME_WORKERS")
+    result: dict[str, object] = {"context": "inspection"}
+    if command == "config":
+        result["budget"] = {
+            "max_workers": budget.max_workers,
+            "max_queue": budget.max_queue,
+            "queue_timeout": budget.queue_timeout,
+            "response_timeout": budget.response_timeout,
+            "workers_origin": budget.workers_origin,
+            "queue_origin": budget.queue_origin,
+        }
+    else:
+        result["checks"] = {
+            "budget": "ok", "cpu_context": "ok" if cpu_known else "unknown",
+            "launcher": "unknown", "workers": "unknown",
+        }
+    result["recommendations"] = recommendations
+    return result
+
+
+def _run_recommendation(args: argparse.Namespace) -> int:
+    result = None
+    error = None
+    exit_code = 0
+    try:
+        result = _recommendation_result(args.command, inspect_resources(_config(args)))
+    except ConfigurationError:
+        error, exit_code = "INVALID_CONFIGURATION", 2
+    except (Exception, KeyboardInterrupt):
+        error, exit_code = "DIAGNOSTIC_FAILURE", 1
+    if getattr(args, "json", False):
+        emit_json(args.command, result, error)
+    elif result is not None:
+        emit_human_result(result)
+    else:
+        print(f"{_PROG}: {error}", file=sys.stderr)
+    return exit_code
 
 
 def _envelope(tool_version: str, report: ResourceReport | None,
@@ -217,6 +273,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from ._coordinator_cli_remote import run_remote
 
         return run_remote(args)
+    if args.command in ("config", "doctor"):
+        return _run_recommendation(args)
     machine = getattr(args, "json", False)
     report = None
     error = None

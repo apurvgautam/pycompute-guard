@@ -4,6 +4,16 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
+## 0.4.0 — Unreleased
+
+- Optional [Prometheus metrics](docs/observability.md) for Guard calls,
+  admission, and reservation lifetime. Operators can separately observe
+  committed coordinator and project counts through the private admin listener.
+- Read-only `config`, `doctor`, and `coordinator doctor` commands with
+  versioned JSON output.
+
+Reference overhead measurements and release acceptance remain open under P4-G.
+
 ## 0.3.0 — 2026-12-16
 
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.3.0).

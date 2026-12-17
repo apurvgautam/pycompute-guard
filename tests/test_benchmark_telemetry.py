@@ -1,10 +1,13 @@
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+from threading import Event
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -92,9 +95,37 @@ def test_schedule_requires_exact_expected_valid_samples():
             validate_schedule(evidence, role="coordinator", origin_ns=start_ns, end_ns=end_ns)
 
 
-def test_scheduler_preserves_stall_and_operator_spans_window(tmp_path, monkeypatch):
+@pytest.fixture
+def controlled_scrape_schedule(monkeypatch):
+    clock = SimpleNamespace(now_ns=0)
+    futures = []
+
+    class RecordingExecutor(ThreadPoolExecutor):
+        def __init__(self, *, max_workers):
+            assert max_workers == 1
+            super().__init__(max_workers=max_workers)
+
+        def submit(self, fn, *args):
+            future = super().submit(fn, *args)
+            futures.append(future)
+            return future
+
+    monkeypatch.setattr(telemetry_scrape, "time", SimpleNamespace(monotonic_ns=lambda: clock.now_ns))
+    monkeypatch.setattr(telemetry_scrape, "ThreadPoolExecutor", RecordingExecutor)
+    return clock, futures
+
+
+def test_scheduler_preserves_stall_and_operator_spans_window(tmp_path, monkeypatch, controlled_scrape_schedule):
     from prometheus_client import CollectorRegistry
     from prometheus_client.core import GaugeMetricFamily
+
+    clock, futures = controlled_scrape_schedule
+    started = Event()
+    release = Event()
+    interval = 30_000_000
+    start = 1_000_000_000
+    end = start + 5 * interval
+    release_at = start + 65_000_000
 
     class StallOnce:
         calls = 0
@@ -102,41 +133,70 @@ def test_scheduler_preserves_stall_and_operator_spans_window(tmp_path, monkeypat
         def collect(self):
             self.calls += 1
             if self.calls == 1:
-                time.sleep(.065)
+                started.set()
+                assert release.wait(timeout=5), "scheduler did not release the stalled collection"
             yield GaugeMetricFamily("example", "Synthetic scheduler probe", value=1)
 
-    monkeypatch.setattr(telemetry_scrape, "INTERVAL_NS", 30_000_000)
+    def sleep_until(due_ns):
+        if due_ns == start + interval:
+            assert started.wait(timeout=5), "first collection did not enter the collector"
+        if due_ns == start + 3 * interval:
+            assert not futures[0].done()
+            clock.now_ns = release_at
+            release.set()
+            futures[0].result(timeout=5)
+        elif due_ns > start + 3 * interval:
+            futures[-1].result(timeout=5)
+        clock.now_ns = due_ns
+
+    monkeypatch.setattr(telemetry_scrape, "INTERVAL_NS", interval)
+    monkeypatch.setattr(telemetry_scrape, "_sleep_until", sleep_until)
     registry = CollectorRegistry()
-    registry.register(StallOnce())
+    collector = StallOnce()
+    registry.register(collector)
     output = tmp_path / "scrapes.jsonl"
-    start = time.monotonic_ns() + 20_000_000
-    end = start + 150_000_000
     telemetry_scrape.collect_on_schedule(registry, output, origin_ns=start, end_ns=end)
-    assert time.monotonic_ns() >= end
+    assert clock.now_ns == end
+    assert collector.calls == len(futures) == 3
     rows = [json.loads(line) for line in output.read_text().splitlines()]
-    assert [(row["due_ns"] - start, row["reason"]) for row in rows if row["event"] == "missed"] == [
-        (30_000_000, "previous_collection_pending"), (60_000_000, "previous_collection_pending")]
-    assert rows[0]["event"] == "started" and rows[3]["outcome"] == "late"
+    assert [(row["event"], row["due_ns"] - start) for row in rows] == [
+        ("started", 0), ("missed", interval), ("missed", 2 * interval), ("completed", 0),
+        ("started", 3 * interval), ("completed", 3 * interval),
+        ("started", 4 * interval), ("completed", 4 * interval),
+    ]
+    for row in rows[1:3]:
+        assert row["reason"] == "previous_collection_pending"
+        assert row["observed_ns"] == row["due_ns"]
+    assert rows[3]["outcome"] == "late" and rows[3]["completed_ns"] == release_at
+    assert "example 1.0" in rows[3]["exposition"]
+    assert rows[5]["outcome"] == rows[7]["outcome"] == "rendered"
 
 
-def test_scheduler_checks_actual_start_after_attempt_flush(tmp_path, monkeypatch):
+def test_scheduler_checks_actual_start_after_attempt_flush(tmp_path, monkeypatch, controlled_scrape_schedule):
     import prometheus_client
 
+    clock, futures = controlled_scrape_schedule
+    start = 1_000_000_000
+    end = start + 220_000_000
     original_write = telemetry_scrape._write
 
     def slow_attempt_write(stream, lock, **row):
         if row["event"] == "started":
-            time.sleep((START_JITTER_NS + 30_000_000) / 1_000_000_000)
+            clock.now_ns += START_JITTER_NS + 30_000_000
         original_write(stream, lock, **row)
+
+    def sleep_until(due_ns):
+        if due_ns == end:
+            futures[0].result(timeout=5)
+        clock.now_ns = due_ns
 
     def unexpected_render(registry):
         pytest.fail("collection rendered after the scheduling window")
 
     monkeypatch.setattr(prometheus_client, "generate_latest", unexpected_render)
     monkeypatch.setattr(telemetry_scrape, "_write", slow_attempt_write)
+    monkeypatch.setattr(telemetry_scrape, "_sleep_until", sleep_until)
     output = tmp_path / "scrapes.jsonl"
-    start = time.monotonic_ns() + 30_000_000
-    end = start + 220_000_000
     telemetry_scrape.collect_on_schedule(prometheus_client.CollectorRegistry(), output, origin_ns=start, end_ns=end)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert rows[0]["event"] == "started"

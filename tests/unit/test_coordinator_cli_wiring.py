@@ -25,6 +25,7 @@ _REQUIRED = {
     "serve": ["--config", _CONFIG],
     "status": ["--observe-url", _OBSERVE, *_COMMON],
     "projects": ["--observe-url", _OBSERVE, *_COMMON],
+    "doctor": ["--observe-url", _OBSERVE, *_COMMON],
     "fence": ["--settlement-url", _SETTLEMENT, *_COMMON,
               "--slot-id", "slot", "--generation", "3"],
     "recover": ["--settlement-url", _SETTLEMENT, *_COMMON,
@@ -35,6 +36,7 @@ _OPTIONAL = {
     "serve": [],
     "status": ["--slot-id", "slot", "--after-lane", "2", "--limit", "4", "--json"],
     "projects": ["--after", "2", "--limit", "4", "--json"],
+    "doctor": ["--slot-id", "slot", "--json"],
     "fence": ["--json"],
     "recover": ["--json"],
 }
@@ -62,6 +64,7 @@ def test_local_foreground_dispatch(command):
 @pytest.mark.parametrize("command,extras", [
     ("status", {"slot_id": "slot", "after_lane": "2", "limit": "4", "json": True}),
     ("projects", {"after": "2", "limit": "4", "json": True}),
+    ("doctor", {"slot_id": "slot", "json": True}),
     ("fence", {"slot_id": "slot", "generation": "3", "json": True}),
     ("recover", {"request_file": "/synthetic/request.json", "json": True}),
 ])
@@ -73,7 +76,7 @@ def test_remote_exact_namespace_dispatch(command, extras):
     ):
         assert cli.main(_invocation(command, optional=True)) == 2
     remote.assert_called_once()
-    endpoint = {"observe_url": _OBSERVE} if command in ("status", "projects") else {
+    endpoint = {"observe_url": _OBSERVE} if command in ("status", "projects", "doctor") else {
         "settlement_url": _SETTLEMENT,
     }
     assert vars(remote.call_args.args[0]) == {
@@ -136,12 +139,14 @@ def _invalid_grammar():
     for command in ("bootstrap", "serve"):
         yield [*_invocation(command), "--json"]
         yield [*_invocation(command), "--observe-url", _OBSERVE]
-    for command in ("status", "projects"):
+    for command in ("status", "projects", "doctor"):
         yield [*_invocation(command), "--settlement-url", _SETTLEMENT]
     for command in ("fence", "recover"):
         yield [*_invocation(command), "--observe-url", _OBSERVE]
         yield [*_invocation(command), "--limit", "2"]
     yield [*_invocation("status"), "--after", "1"]
+    for flag in ("--after", "--after-lane", "--limit", "--request-file", "--generation"):
+        yield [*_invocation("doctor"), flag + "=private-input"]
     yield [*_invocation("projects"), "--after-lane", "1"]
     yield [*_invocation("projects"), "--slot-id", "slot"]
     yield [*_invocation("recover"), "--slot-id", "slot"]
@@ -172,6 +177,8 @@ def test_invalid_grammar_never_dispatches(argv, capsys):
     ("status", "--limit", "9"),
     ("status", "--limit", "١"),
     ("status", "--domain-id", "a" * 33),
+    ("doctor", "--observe-url", "https://private-input:1/path"),
+    ("doctor", "--slot-id", "x" * 33),
     ("projects", "--after", "-1"),
     ("projects", "--limit", "0" * 17),
     ("projects", "--credential-file", "relative/private-input"),
@@ -202,7 +209,8 @@ def test_semantic_failures_use_remote_envelope_before_files_or_network(
     output = capsys.readouterr()
     assert not output.err and len(output.out.splitlines()) == 1
     assert json.loads(output.out) == {
-        "schema_version": 1, "command": command, "status": "error",
+        "schema_version": 1, "command": "coordinator_doctor" if command == "doctor" else command,
+        "status": "error",
         "result": None, "error": {"code": "INVALID_CONFIGURATION"},
     }
     assert "private-input" not in output.out
@@ -210,7 +218,7 @@ def test_semantic_failures_use_remote_envelope_before_files_or_network(
 
 def test_help_exposes_only_approved_commands_and_containment_prerequisites(capsys):
     for argv, expected in (
-        (["--help"], ("inspect", "coordinator", "--version")),
+        (["--help"], ("inspect", "config", "doctor", "coordinator", "--version")),
         (["coordinator", "--help"], tuple(_REQUIRED)),
         (["coordinator", "bootstrap", "--help"], (
             "--config", "exclusive clean containment", "does not verify process death",
@@ -222,6 +230,7 @@ def test_help_exposes_only_approved_commands_and_containment_prerequisites(capsy
         (["coordinator", "fence", "--help"], ("does not release charges",)),
         (["coordinator", "status", "--help"], ("default: 0", "default: 8")),
         (["coordinator", "projects", "--help"], ("default: 0", "default: 8")),
+        (["coordinator", "doctor", "--help"], ("--observe-url", "--slot-id", "--json")),
     ):
         with pytest.raises(SystemExit) as result:
             cli.main(argv)
@@ -249,7 +258,7 @@ class Deny(importlib.abc.MetaPathFinder):
     def __init__(self):
         self.attempts = []
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in ('h11', 'httpx') or fullname in (
+        if fullname.split('.')[0] in ('h11', 'httpx', 'prometheus_client') or fullname in (
             'pycompute_guard._coordinator_cli_local',
             'pycompute_guard._coordinator_cli_remote',
             'pycompute_guard._coordinator_service',
@@ -265,9 +274,12 @@ entry = sys.argv[1]
 for args, expected in [
     (['--help'], 0), (['--version'], 0),
     (['inspect', '--help'], 0), (['inspect', '--json', '--max-queue=0'], None),
+    (['config', '--help'], 0), (['config', '--json', '--max-queue=0'], None),
+    (['doctor', '--help'], 0), (['doctor', '--json', '--max-queue=0'], None),
+    (['config', '--json', '--json'], 2), (['doctor', '--js=private-input'], 2),
     (['coordinator', '--help'], 0),
     *[(['coordinator', name, '--help'], 0) for name in
-      ('bootstrap', 'serve', 'status', 'projects', 'fence', 'recover')],
+      ('bootstrap', 'serve', 'status', 'projects', 'doctor', 'fence', 'recover')],
     (['coordinator', 'recover', '--token=private-input'], 2),
     (['coordinator', 'bootstrap', '--config=/synthetic/config', '--config=/private-input'], 2),
 ]:
@@ -288,7 +300,12 @@ for args, expected in [
     if expected is None:
         assert actual in (0, 2), (actual, errors.getvalue())
         data = json.loads(output.getvalue())
-        assert data['schema_version'] == 1 and 'tool_version' in data
+        assert data['schema_version'] == 1 and not errors.getvalue()
+        if args[0] == 'inspect':
+            assert 'tool_version' in data
+        else:
+            assert set(data) == {'schema_version', 'command', 'status', 'result', 'error'}
+            assert data['command'] == args[0]
     else:
         assert expected == actual
         if actual == 0:

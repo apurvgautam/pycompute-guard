@@ -466,3 +466,145 @@ contiguous qualifying measured opportunities as incomplete. The local descriptiv
 different one-slot recipe. This command set does not provision the
 dedicated host, validate the operator's full resource audit, or record any
 release acceptance result.
+
+## P4-G paired telemetry measurements
+
+Prepare one study for each deployment in the independently audited
+[four-CPU reference environment](../docs/benchmark-reference-environment.md).
+Use the original indexed calibration and the application and generator
+preflight snapshots from the same Linux host. Capture the study before
+running any enabled or disabled trial.
+
+Build a wheel from the frozen checkout and install it with the benchmark
+dependencies, including `prometheus-client`, in the final role environments.
+Run the following command inside each final application, generator,
+coordinator and operator environment. The checkout is the source of the
+harness and candidate hashes. Roles import the core from their installed
+wheel. Run from the frozen checkout with `python -E -s` so Python's
+environment variables and per-user site-packages cannot redirect role
+imports. Keep the exact wheel and, for Compose, the image digests in the
+audit. Each role uses the same wheel. Its installed interpreter and
+distribution inventory must also match between arms of that role.
+
+```sh
+python -E -s -m benchmarks.telemetry_prepare inventory --wheel "$WHEEL" --output "$ROLE_RUNTIME"
+```
+
+```sh
+python -E -s -m benchmarks.telemetry_prepare --deployment native \
+  --workloads "$WORKLOADS" --rates "$RATES" \
+  --app-preflight "$APP_PREFLIGHT" --generator-preflight "$GEN_PREFLIGHT" \
+  --application-runtime "$APP_RUNTIME" --generator-runtime "$GEN_RUNTIME" \
+  --coordinator-runtime "$COORDINATOR_RUNTIME" --operator-runtime "$OPERATOR_RUNTIME" \
+  --audit "$ENVIRONMENT_AUDIT" --seed 2026 --output "$STUDY"
+```
+
+For each profile, follow the five pair orders in `study.json`. Both variants
+of a pair use the same hashed arrival file and fresh application and worker
+processes. Shared trials also use a fresh synthetic mode 5 coordinator that
+uses equal project weights and the frozen enrollment bounds. Use the
+ordinary approved service drain to close it after the trial. Record the
+exact process launches, image and artifact hashes, effective controls,
+process membership, resource samples, and clean drain. The
+[D-06 protocol](../docs/design/11-observability.md#5-p4-g-verification-and-reference-evidence)
+defines the required independent checks.
+
+Use a shared future monotonic timestamp in nanoseconds for the start of
+warm-up. Verify the app, generator, worker and operator clocks against the
+same host and time namespace. The end timestamp is the origin plus the
+warm-up and measurement durations. Launch the application in its provisioned
+scope via `benchmarks.telemetry_play`. For shared mode, use `--profile shared`
+and add `--project` and `--shared-config` for each of the three applications.
+Make the original indexed calibration evidence available at the paths
+recorded in the study. Each application verifies its own runtime against
+the rate calibration before launch.
+Preserve the exact address and variant used for each run.
+
+```sh
+python -E -s -m benchmarks.telemetry_play coordinate --study "$STUDY" --pair "$PAIR" \
+  --variant "$VARIANT" --origin-ns "$ORIGIN_NS" --config "$COORDINATOR_CONFIG" \
+  --output "$RUN/coordinator"
+```
+
+```sh
+python -E -s -m benchmarks.telemetry_play serve --study "$STUDY" --pair "$PAIR" \
+  --profile standalone --variant "$VARIANT" --origin-ns "$ORIGIN_NS" \
+  --address "$APP_ADDRESS" --output "$RUN/app"
+```
+
+Each enabled Guard registry records collection in its process evidence
+directory as `prometheus.jsonl`. Use the same window for the private operator
+process in shared enabled trials.
+
+```sh
+python -E -s -m benchmarks.telemetry_scrape \
+  --study "$STUDY" --pair "$PAIR" \
+  --observe-url "$OBSERVE_URL" --domain-id "$DOMAIN" --ca-file "$CA_FILE" \
+  --credential-file "$ADMIN_CREDENTIAL_FILE" --output "$RUN/coordinator-scrapes.jsonl" \
+  --collection-window-ns "$ORIGIN_NS" "$END_NS"
+```
+
+Confirm application readiness before starting the generator in its separate
+scope. For a shared run, provide one `--address` each for projects A, B
+and C in that order. The generator checks a bounded readiness response from
+each app for the study, pair, variant, profile, project, trace hash and
+monotonic window. Leave enough time before the origin to complete these
+checks. The generator records each response with its run evidence.
+
+```sh
+python -E -s -m benchmarks.telemetry_play generate --study "$STUDY" --pair "$PAIR" \
+  --profile standalone --variant "$VARIANT" --origin-ns "$ORIGIN_NS" \
+  --address "$APP_ADDRESS" --output "$RUN/load"
+```
+
+Record the three app registries and the operator registry inside the common
+app envelope for the shared comparison. Run the operator scrape process
+only for the enabled variant and retain its adjacent launch record. The
+operator process stays live through the measured endpoint even if the last
+collection ends early. If it exits at the endpoint, use the common group's
+cumulative CPU and memory evidence or independently capture its final CPU
+counter so the process contributes to both measurements. Record PID and
+identity evidence for the coordinator, operator, apps and all workers.
+
+Run `telemetry_scrape.validate_schedule` on each enabled registry's JSONL
+events. The study preregisters a 15-second interval and a maximum 100 ms
+scheduling delay for collection start. The worker flushes an attempt
+record before collecting and checks the start deadline again after the
+flush. Each completion records the collection start time and finish time.
+A collection must complete before the next
+tick or measured endpoint, whichever comes first. A stalled collection
+retains its worker while missed ticks are written as they occur. Keep raw
+attempts, completions, expositions and missed ticks even when a schedule fails.
+
+Verify the study and load hash indexes and cross-check each launch and
+readiness record. Reconcile `requests.jsonl` with the frozen arrival file
+and the independently captured route, worker, Guard and coordinator
+ledgers. Check prior safety gates and confirm retirement through the drain.
+Derive measurement-window process-set CPU seconds and peak memory from
+the independently audited resource observations. Use one memory method
+throughout the lane and record its units, timing and process membership.
+
+Pass the frozen `Arrival` or `ProjectArrival` records, raw request rows,
+`telemetry-client.json` report, warm-up and origin/end timestamps to
+`telemetry_pairs.reconcile_trial`. Supply raw enabled scrape rows under
+`app` for standalone or under `project-a`, `project-b`, `project-c` and
+`coordinator` for shared. Supply an empty registry mapping for disabled.
+Pass the resource values and affirm the safety, drain and process-set
+checks only after reconciling their evidence. The reducer checks warm-up
+and measurement independently for at least 99% correct compute results,
+healthy light responses within the prior absolute latency bounds, and
+at most 1% of sends more than 10 ms late for each workload. It requires
+1,000 offered requests each for primary compute and light during
+measurement. It derives p95 from actual client request start to a
+correct response and records the actual successful sample counts. Retain
+planned-send distributions with the audit as well.
+
+Use `telemetry_pairs.compare` on the five admitted `(disabled, enabled)`
+pairs for one profile and deployment. The reducer requires matching frozen
+trace hashes within each pair and distinct trace hashes across the five
+pairs. Cross-check those hashes with the study's preregistered pairs.
+For each latency and overhead ratio,
+the median and at least four pairs must meet its limit, with every pair
+within twice that limit. Apply the approved 95% goodput floor to the
+median paired goodput and report every individual ratio and shortfall.
+Attach the raw inputs and comparison output to the independent P4-G audit.

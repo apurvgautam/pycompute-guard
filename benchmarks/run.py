@@ -303,11 +303,15 @@ def status_outcome(kind: str, response: httpx.Response, expected: int | None) ->
     return "other_error"
 
 
-async def request_one(client: httpx.AsyncClient, arrival: Arrival, origin: float) -> dict[str, Any]:
+async def request_one(client: httpx.AsyncClient, arrival: Arrival, origin: float, *,
+                      cutoff: float | None = None) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     started = loop.time()
     row = {**arrival_record(arrival), "planned_monotonic": origin + arrival.offset,
            "actual_send_monotonic": started, "status": None}
+    if cutoff is not None and started >= cutoff:
+        return {**row, "actual_send_monotonic": None, "terminal_monotonic": started,
+                "outcome": "unsent_safety_cap", "error": "schedule_window_elapsed"}
     try:
         # A hard end-to-end client deadline, independent of HTTP client's
         # per-operation deadlines. Injected abandonment has a distinct label.
@@ -325,6 +329,10 @@ async def request_one(client: httpx.AsyncClient, arrival: Arrival, origin: float
         row["outcome"] = "other_error"
         row["error"] = type(exc).__name__
     row["terminal_monotonic"] = loop.time()
+    if (cutoff is not None and row["outcome"] == "correct_success"
+            and row["terminal_monotonic"] >= started + timeout):
+        row["status"] = None
+        row["outcome"] = "disconnect" if arrival.abandon_after is not None else "client_timeout"
     return row
 
 
@@ -371,63 +379,96 @@ async def ready(process: subprocess.Popen, output: Path) -> str:
     raise RuntimeError("server readiness deadline exceeded")
 
 
+async def _sleep_until(loop: asyncio.AbstractEventLoop, due: float) -> None:
+    """Yield once, then recheck the deadline if the event loop woke early."""
+    await asyncio.sleep(max(0, due - loop.time()))
+    while (remaining := due - loop.time()) > 0:
+        await asyncio.sleep(max(.001, remaining))
+
+
 async def run_traffic(url: str, trace: list[Arrival], cap: int, output: Path,
-                      pid: int, warmup: float, duration: float) -> dict[str, Any]:
+                      pid: int | None, warmup: float, duration: float, *,
+                      origin_ns: int | None = None) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
-    origin = loop.time() + .25
+    if origin_ns is not None and (type(origin_ns) is not int or origin_ns <= time.monotonic_ns()):
+        raise ValueError("The trial origin must be a future same-host monotonic timestamp")
+    origin = loop.time() + .25 if origin_ns is None else origin_ns / 1_000_000_000
+    end = origin + warmup + duration
     resource_file = output / "resources.jsonl"
     client_file = output / "requests.jsonl"
     stop = asyncio.Event()
 
-    async def sample() -> None:
+    async def sample(app_pid: int) -> None:
         due = origin
         while not stop.is_set():
             await asyncio.sleep(max(0, due - loop.time()))
             if stop.is_set():
                 break
             # OS probing in a worker thread so it does not block arrivals.
-            append_json(resource_file, await asyncio.to_thread(sample_processes, pid))
+            append_json(resource_file, await asyncio.to_thread(sample_processes, app_pid))
             due += 1
 
-    sampler = asyncio.create_task(sample())
+    sampler = asyncio.create_task(sample(pid)) if pid is not None else None
     pending: set[asyncio.Task] = set()
     uncertain = 0
     invalid = []
 
-    def complete(task: asyncio.Task) -> None:
+    def complete(tasks: set[asyncio.Task]) -> None:
         nonlocal uncertain
-        pending.remove(task)
-        row = task.result()
-        append_json(client_file, row)
-        # Unknown server lifetime: conservatively retain a safety-credit for
-        # a failed compute transport, rather than refilling from abandoned work.
-        if row["kind"] == "compute" and row["status"] is None:
-            uncertain += 1
+        for task in tasks:
+            pending.remove(task)
+            row = task.result()
+            append_json(client_file, row)
+            if row.get("error") == "schedule_window_elapsed":
+                if "schedule_window_elapsed" not in invalid:
+                    invalid.append("schedule_window_elapsed")
+            # Unknown server lifetime retains credit only for work actually sent.
+            if row["kind"] == "compute" and row["actual_send_monotonic"] is not None and row["status"] is None:
+                uncertain += 1
 
     try:
         limits = httpx.Limits(max_connections=cap, max_keepalive_connections=cap, keepalive_expiry=5)
         async with httpx.AsyncClient(base_url=url, timeout=None, limits=limits, trust_env=False) as client:
-            for arrival in trace:
-                due = origin + arrival.offset
-                await asyncio.sleep(max(0, due - loop.time()))
-                if len(pending) + uncertain >= cap:
-                    append_json(client_file, {**arrival_record(arrival), "planned_monotonic": due,
-                                              "actual_send_monotonic": None, "terminal_monotonic": loop.time(),
-                                              "status": None, "outcome": "unsent_safety_cap"})
-                    if "safety_cap" not in invalid:
-                        invalid.append("safety_cap")
-                    continue
-                task = asyncio.create_task(request_one(client, arrival, origin))
-                pending.add(task)
-                task.add_done_callback(complete)
-            await asyncio.sleep(max(0, origin + warmup + duration - loop.time()))
-            if pending:
-                await asyncio.gather(*list(pending))
+            try:
+                for arrival in trace:
+                    due = origin + arrival.offset
+                    if origin_ns is None:
+                        await asyncio.sleep(max(0, due - loop.time()))
+                    else:
+                        await _sleep_until(loop, due)
+                    complete({task for task in pending if task.done()})
+                    now = loop.time()
+                    elapsed = origin_ns is not None and now >= end
+                    if elapsed or len(pending) + uncertain >= cap:
+                        reason = "schedule_window_elapsed" if elapsed else "safety_cap"
+                        append_json(client_file, {**arrival_record(arrival), "planned_monotonic": due,
+                                                  "actual_send_monotonic": None, "terminal_monotonic": now,
+                                                  "status": None, "outcome": "unsent_safety_cap",
+                                                  **({"error": reason} if elapsed else {})})
+                        if reason not in invalid:
+                            invalid.append(reason)
+                        continue
+                    request = (request_one(client, arrival, origin) if origin_ns is None else
+                               request_one(client, arrival, origin, cutoff=end))
+                    pending.add(asyncio.create_task(request))
+                if origin_ns is None:
+                    await asyncio.sleep(max(0, end - loop.time()))
+                else:
+                    await _sleep_until(loop, end)
+                if pending:
+                    done, _ = await asyncio.wait(pending)
+                    complete(done)
+            finally:
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
     finally:
         stop.set()
-        await sampler
+        if sampler is not None:
+            await sampler
     return {"origin_monotonic": origin, "measurement_start": origin + warmup,
-            "measurement_end": origin + warmup + duration, "invalid_reasons": invalid,
+            "measurement_end": end, "invalid_reasons": invalid,
             "safety_credit_unresolved_at_client_end": uncertain}
 
 

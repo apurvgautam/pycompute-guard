@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from ._trace import _TraceKey
 from .errors import QueueTimeoutError, ResponseTimeoutError
+
+
+if TYPE_CHECKING:
+    from ._guard_telemetry import _AdmissionTiming
 
 
 class _ClaimPhase(Enum):
@@ -50,6 +54,7 @@ class Record:
     retirement: _RetirementProof | None = None
     result_detached: bool = False
     estimated_bytes: int | None = None
+    _metrics_timing: _AdmissionTiming | None = field(init=False, default=None, repr=False)
 
     @property
     def armed_queue_deadline(self) -> float | None:

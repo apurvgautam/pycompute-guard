@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, TypeVar, ca
 
 from ._coordinator_config import SharedConfig, hostname_part
 from ._executor import Executor, LauncherMismatch, Outcome
+from ._prometheus_guard import GuardCollector
 from ._scheduler import Record, _ClaimPhase, _RetirementProof
 from ._trace import _GuardTrace, _TraceKey
 from ._shared_trace import _SharedClientTrace, _SharedLaneKey
@@ -28,6 +29,7 @@ from .resources import ResourceReport
 if TYPE_CHECKING:
     from ._coordinator_dns_profile import _DnsProfile
     from ._coordinator_protocol import Result
+    from ._guard_telemetry import _Event, _GuardAttachment, _Path
     from ._shared_registration import RegistrationLifecycle
     from ._shared_registration_driver import _RegistrationDriver
     from ._shared_session import _FakeRpc, _GuardRpc, _SharedSession
@@ -68,7 +70,8 @@ def _provision_shared_rpc(config: SharedConfig, *, dns_profile: _DnsProfile | No
 
 class ComputeGuard:
     def __init__(self, config: GuardConfig | None = None, *,
-                 shared: SharedConfig | None = None) -> None:
+                 shared: SharedConfig | None = None,
+                 telemetry: GuardCollector | None = None) -> None:
         if config is not None and not isinstance(config, GuardConfig):
             raise ConfigurationError("Expected GuardConfig")
         self._config = config or GuardConfig()
@@ -101,8 +104,33 @@ class ComputeGuard:
         self._registration_driver: _RegistrationDriver | None = None
         self._registration_close_requested = False
         self._ever_admitted = False
+        self._telemetry: _GuardAttachment | None = None
+        self._telemetry_uncertain = 0
         if shared is not None:
             self._configure_shared(shared)
+        if telemetry is not None:
+            if type(telemetry) is not GuardCollector:
+                raise ConfigurationError("Expected a GuardCollector")
+            self._telemetry = telemetry._attach("shared" if shared is not None else "standalone")
+
+    def _metric(
+        self, event: _Event, record: Record | None = None, *,
+        path: _Path | None = None, time: float | None = None,
+    ) -> None:
+        telemetry = self._telemetry
+        if telemetry is not None:
+            try:
+                telemetry.update(self, event, record, path, time)
+            except Exception:
+                telemetry.invalidate()
+
+    def _metrics_closed(self) -> None:
+        telemetry = self._telemetry
+        if telemetry is not None:
+            try:
+                telemetry.close()
+            except Exception:
+                telemetry.invalidate()
 
     def _configure_shared(self, config: SharedConfig, *,
                           rpc_factory: Callable[[SharedConfig], _GuardRpc] | None = None) -> None:
@@ -213,7 +241,11 @@ class ComputeGuard:
         return "other_error"
 
     def _deliver(self, record: Record, value: Any = None, error: Exception | None = None,
-                 *, cancelled: bool = False, time: float | None = None) -> None:
+                 *, cancelled: bool = False, time: float | None = None,
+                 abandoned_at: float | None = None) -> None:
+        if (self._telemetry is not None and record._metrics_timing is not None
+                and (error is not None or cancelled) and record not in self._waiting):
+            self._metric("abandon", record, time=time if abandoned_at is None else abandoned_at)
         trace_delivery = (self._trace is not None or self._shared_trace is not None) and not record.result.done()
         record.deliver(value, error)
         if self._shared is not None and not record.result_detached:
@@ -223,9 +255,12 @@ class ComputeGuard:
         if trace_delivery:
             self._event("deliver", record, "cancelled" if cancelled else self._error_reason(error), time=time)
 
-    def _remove_waiting(self, record: Record, reason: str) -> None:
+    def _remove_waiting(self, record: Record, reason: str, *,
+                        time: float | None = None, publish: bool = True) -> None:
         if record in self._waiting:
             del self._waiting[record]
+            if publish and self._telemetry is not None:
+                self._metric("abandon", record, time=time)
             self._event("queue_removed", record, reason)
 
     @property
@@ -243,6 +278,8 @@ class ComputeGuard:
             # taken command: only that ack (not uncertainty) proves no-submit.
             assert record.phase in (_ClaimPhase.PRECLAIM, _ClaimPhase.AUTHORIZED,
                                     _ClaimPhase.DISPATCHING, _ClaimPhase.UNCERTAIN)
+        if self._telemetry is not None and record.phase is _ClaimPhase.UNCERTAIN:
+            self._telemetry_uncertain -= 1
         record.retirement = proof
         record.queue_armed = False
         record.phase = _ClaimPhase.RETIRED
@@ -255,16 +292,21 @@ class ComputeGuard:
             self._active_estimated_bytes -= record.estimated_bytes or 0
             assert self._active_estimated_bytes >= 0
             record.phase = _ClaimPhase.RELEASED
+            if self._telemetry is not None:
+                self._metric("retire")
             self._event("retire", record, reason)
 
-    def _retired(self, record: Record, proof: _RetirementProof, reason: str) -> None:
+    def _retired(self, record: Record, proof: _RetirementProof, reason: str, *,
+                 time: float | None = None) -> None:
         if self._record_retirement(record, proof):
             if self._shared is None:
                 self._release_active(record, reason)
             else:
-                self._remove_waiting(record, "disarmed")
+                self._remove_waiting(record, "disarmed", publish=False)
                 self._shared_event("local_proof", record, proof.name)
                 self._shared.retire(record, proof)
+                if self._telemetry is not None:
+                    self._metric("abandon", record, time=time)
 
     def _owner(self) -> None:
         if self._loop is not None:
@@ -316,6 +358,7 @@ class ComputeGuard:
         except Exception:
             # No lane was obtained and no process creation was attempted.
             self._state = "closed"
+            self._metrics_closed()
             self._event("state")
             raise self._unavailable() from None
         self._startup = self._loop.create_task(self._start())
@@ -403,6 +446,8 @@ class ComputeGuard:
             raise self._unavailable() from None
         if self._state == "starting":
             self._state = "ready"
+            if self._telemetry is not None:
+                self._metric("state")
             self._event("state")
 
     async def run(self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
@@ -411,113 +456,135 @@ class ComputeGuard:
     async def run_with(self, options: RunOptions, fn: Callable[P, R], /,
                        *args: P.args, **kwargs: P.kwargs) -> R:
         self._owner()
-        if not isinstance(options, RunOptions):
-            raise ConfigurationError("Expected RunOptions")
-        if (not (inspect.isfunction(fn) or inspect.isbuiltin(fn)) or inspect.iscoroutinefunction(fn)
-                or inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn)
-                or fn.__name__ == "<lambda>" or fn.__qualname__ != fn.__name__
-                or not fn.__module__):
-            raise InvalidCallableError("Expected an importable synchronous module-level function")
-        module = sys.modules.get(fn.__module__)
-        main_file = getattr(module, "__file__", None)
-        if (module is None or vars(module).get(fn.__name__) is not fn
-                or (fn.__module__ == "__main__" and
-                    (not isinstance(main_file, str) or main_file.startswith("<")))):
-            raise InvalidCallableError("Expected an importable synchronous module-level function")
-        estimated_bytes = self._resolve_estimated_bytes(options.estimated_bytes)
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        queue_timeout = self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout
-        response_timeout = self._config.response_timeout if options.response_timeout == "default" else options.response_timeout
-        deadline(now, queue_timeout)
-        deadline(now, response_timeout)
-        key = self._trace._new_attempt() if self._trace is not None and self._loop is not None else None
-        if (key is None and self._shared_trace is not None and self._loop is not None
-                and (self._shared is not None or self._shared_config is not None)):
-            key = self._shared_trace._new_attempt()
-        if self._state != "ready":
-            if key is not None:
-                self._event("reject", reason="unavailable", key=key)
-            raise self._unavailable()
-        self._advance()
-        if self.state != "ready" or (self._shared is not None and not self._shared.gate):
-            self._event("reject", reason="unavailable", key=key)
-            raise self._unavailable()
-        if self._shared is not None:
-            from ._shared_admission import AdmissionMode, admission_mode, check_admission
-
+        telemetry = self._telemetry
+        recorded = False
+        if telemetry is not None and self._loop is not None:
             try:
-                mode = admission_mode(
-                    waiting=len(self._waiting), queue_capacity=self._queue_capacity,
-                    active=len(self._active), slots=self._slots, lanes=self._shared.capacity,
-                    older_unclaimed=any(item.phase is _ClaimPhase.UNCLAIMED for item in self._waiting),
-                    queue_nowait=queue_timeout == 0,
-                    memory_available=self._fits_memory(estimated_bytes),
-                )
-            except (OverloadedError, QueueTimeoutError) as rejection:
-                self._event("reject", reason=self._error_reason(rejection), key=key)
-                raise
+                recorded = telemetry.enter()
+            except Exception:
+                telemetry.invalidate()
+        call_error: BaseException | None = None
+        try:
+            if not isinstance(options, RunOptions):
+                raise ConfigurationError("Expected RunOptions")
+            if (not (inspect.isfunction(fn) or inspect.isbuiltin(fn)) or inspect.iscoroutinefunction(fn)
+                    or inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn)
+                    or fn.__name__ == "<lambda>" or fn.__qualname__ != fn.__name__
+                    or not fn.__module__):
+                raise InvalidCallableError("Expected an importable synchronous module-level function")
+            module = sys.modules.get(fn.__module__)
+            main_file = getattr(module, "__file__", None)
+            if (module is None or vars(module).get(fn.__name__) is not fn
+                    or (fn.__module__ == "__main__" and
+                        (not isinstance(main_file, str) or main_file.startswith("<")))):
+                raise InvalidCallableError("Expected an importable synchronous module-level function")
+            estimated_bytes = self._resolve_estimated_bytes(options.estimated_bytes)
+            loop = asyncio.get_running_loop()
             now = loop.time()
-            result: asyncio.Future[tuple[Any, Exception | None]] = loop.create_future()
-            record = Record(fn, args, kwargs, result, deadline(now, queue_timeout),
-                            deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0,
-                            estimated_bytes=estimated_bytes)
-            try:
-                check_admission(record, mode, now=now)
-            except (QueueTimeoutError, ResponseTimeoutError) as rejection:
-                self._shared_event("reject", record, self._error_reason(rejection), time=now)
-                raise
+            queue_timeout = self._config.queue_timeout if options.queue_timeout == "default" else options.queue_timeout
+            response_timeout = self._config.response_timeout if options.response_timeout == "default" else options.response_timeout
+            deadline(now, queue_timeout)
+            deadline(now, response_timeout)
+            key = self._trace._new_attempt() if self._trace is not None and self._loop is not None else None
+            if (key is None and self._shared_trace is not None and self._loop is not None
+                    and (self._shared is not None or self._shared_config is not None)):
+                key = self._shared_trace._new_attempt()
+            if self._state != "ready":
+                if key is not None:
+                    self._event("reject", reason="unavailable", key=key)
+                raise self._unavailable()
+            self._advance()
+            if self.state != "ready" or (self._shared is not None and not self._shared.gate):
+                self._event("reject", reason="unavailable", key=key)
+                raise self._unavailable()
+            if self._shared is not None:
+                from ._shared_admission import AdmissionMode, admission_mode, check_admission
+
+                try:
+                    mode = admission_mode(
+                        waiting=len(self._waiting), queue_capacity=self._queue_capacity,
+                        active=len(self._active), slots=self._slots, lanes=self._shared.capacity,
+                        older_unclaimed=any(item.phase is _ClaimPhase.UNCLAIMED for item in self._waiting),
+                        queue_nowait=queue_timeout == 0,
+                        memory_available=self._fits_memory(estimated_bytes),
+                    )
+                except (OverloadedError, QueueTimeoutError) as rejection:
+                    self._event("reject", reason=self._error_reason(rejection), key=key)
+                    raise
+                now = loop.time()
+                result: asyncio.Future[tuple[Any, Exception | None]] = loop.create_future()
+                record = Record(fn, args, kwargs, result, deadline(now, queue_timeout),
+                                deadline(now, response_timeout), key, queue_nowait=queue_timeout == 0,
+                                estimated_bytes=estimated_bytes)
+                try:
+                    check_admission(record, mode, now=now)
+                except (QueueTimeoutError, ResponseTimeoutError) as rejection:
+                    self._shared_event("reject", record, self._error_reason(rejection), time=now)
+                    raise
+                self._ever_admitted = True
+                if mode is AdmissionMode.WAIT:
+                    self._waiting[record] = None
+                    if self._telemetry is not None:
+                        self._metric("admit", record, path="ordinary", time=now)
+                    self._event("admit_queued", record, time=now)
+                    self._shared_event("admit", record, "ordinary", time=now)
+                else:
+                    self._shared_event("admit", record, "explicit_nowait" if record.queue_nowait
+                                       else "forced_nowait", time=now)
+                    self._shared.claim(record, mode, now)
+                self._advance()
+                try:
+                    value, error = await asyncio.shield(result)
+                except asyncio.CancelledError:
+                    self._abandon(record)
+                    self._shared_event("caller_resumed", record, "cancelled")
+                    raise
+                if self._shared_trace is not None:
+                    self._shared_event("caller_resumed", record, self._error_reason(error))
+                if error is not None:
+                    raise error
+                return cast(R, value)
+            immediate = (len(self._active) < self._slots and not self._waiting
+                         and self._fits_memory(estimated_bytes))
+            if not immediate and len(self._waiting) >= self._queue_capacity:
+                self._event("reject", reason="overloaded", key=key)
+                raise OverloadedError("Compute capacity unavailable")
+            now = loop.time()
+            q = deadline(now, queue_timeout)
+            r = deadline(now, response_timeout)
+            record = Record(fn, args, kwargs, loop.create_future(), q, r, key,
+                            queue_nowait=queue_timeout == 0, estimated_bytes=estimated_bytes)
+            expired = record.expiry(now, immediate=immediate)
+            if expired is not None:
+                if self._trace is not None:
+                    self._event("reject", record, self._error_reason(expired), time=now)
+                raise expired
             self._ever_admitted = True
-            if mode is AdmissionMode.WAIT:
-                self._waiting[record] = None
-                self._event("admit_queued", record, time=now)
-                self._shared_event("admit", record, "ordinary", time=now)
+            if immediate:
+                self._claim(record, immediate=True, time=now)
             else:
-                self._shared_event("admit", record, "explicit_nowait" if record.queue_nowait
-                                   else "forced_nowait", time=now)
-                self._shared.claim(record, mode, now)
+                self._waiting[record] = None
+                if self._telemetry is not None:
+                    self._metric("admit", record, path="queued", time=now)
+                self._event("admit_queued", record, time=now)
             self._advance()
             try:
-                value, error = await asyncio.shield(result)
+                value, error = await asyncio.shield(record.result)
             except asyncio.CancelledError:
                 self._abandon(record)
-                self._shared_event("caller_resumed", record, "cancelled")
                 raise
-            if self._shared_trace is not None:
-                self._shared_event("caller_resumed", record, self._error_reason(error))
             if error is not None:
                 raise error
             return cast(R, value)
-        immediate = (len(self._active) < self._slots and not self._waiting
-                     and self._fits_memory(estimated_bytes))
-        if not immediate and len(self._waiting) >= self._queue_capacity:
-            self._event("reject", reason="overloaded", key=key)
-            raise OverloadedError("Compute capacity unavailable")
-        now = loop.time()
-        q = deadline(now, queue_timeout)
-        r = deadline(now, response_timeout)
-        record = Record(fn, args, kwargs, loop.create_future(), q, r, key,
-                        queue_nowait=queue_timeout == 0, estimated_bytes=estimated_bytes)
-        expired = record.expiry(now, immediate=immediate)
-        if expired is not None:
-            if self._trace is not None:
-                self._event("reject", record, self._error_reason(expired), time=now)
-            raise expired
-        self._ever_admitted = True
-        if immediate:
-            self._claim(record, immediate=True, time=now)
-        else:
-            self._waiting[record] = None
-            self._event("admit_queued", record, time=now)
-        self._advance()
-        try:
-            value, error = await asyncio.shield(record.result)
-        except asyncio.CancelledError:
-            self._abandon(record)
+        except BaseException as exc:
+            call_error = exc
             raise
-        if error is not None:
-            raise error
-        return cast(R, value)
+        finally:
+            if recorded and telemetry is not None:
+                try:
+                    telemetry.finish(call_error)
+                except Exception:
+                    telemetry.invalidate()
 
     def _resolve_estimated_bytes(self, estimate: int | None) -> int | None:
         budget = self._config.memory_budget_bytes
@@ -539,7 +606,8 @@ class ComputeGuard:
             return estimate is None
         return estimate is not None and estimate <= budget - self._active_estimated_bytes
 
-    def _reserve(self, record: Record) -> None:
+    def _reserve(self, record: Record, *, time: float | None = None,
+                 immediate: bool = False) -> None:
         """Occupy a local slot and charge its estimated bytes before dispatch."""
         assert record.phase is _ClaimPhase.UNCLAIMED and not record.result.done()
         assert len(self._active) < self._slots and self._state == "ready"
@@ -547,6 +615,11 @@ class ComputeGuard:
         self._active[record] = None
         self._active_estimated_bytes += record.estimated_bytes or 0
         record.phase = _ClaimPhase.PRECLAIM
+        if self._telemetry is not None:
+            path: _Path | None = None
+            if immediate:
+                path = "immediate" if self._shared is None else "zero_wait"
+            self._metric("reserve", record, path=path, time=time)
 
     def _authorize_dispatch(self, record: Record, *, time: float, immediate: bool = False) -> bool:
         """Apply dispatch authorization once using a current owner clock snapshot.
@@ -572,32 +645,36 @@ class ComputeGuard:
         return True
 
     def _claim(self, record: Record, *, time: float, immediate: bool = False) -> None:
-        self._reserve(record)
+        self._reserve(record, time=time, immediate=immediate)
         self._authorize_dispatch(record, time=time, immediate=immediate)
 
     def _abandon(self, record: Record, error: Exception | None = None) -> None:
+        now = None
+        if self._telemetry is not None and record._metrics_timing is not None:
+            assert self._loop is not None
+            now = self._loop.time()
         self._event("abandon", record, "already_delivered" if record.result.done() else "cancelled")
-        self._deliver(record, error=error, cancelled=error is None)
-        self._remove_waiting(record, "abandon")
-        self._withdraw(record)
+        self._deliver(record, error=error, cancelled=error is None, abandoned_at=now)
+        self._remove_waiting(record, "abandon", time=now)
+        self._withdraw(record, time=now)
         self._advance()
 
-    def _withdraw(self, record: Record) -> None:
+    def _withdraw(self, record: Record, *, time: float | None = None) -> None:
         if record not in self._active or record.retirement is not None:
             return
         if record.phase is _ClaimPhase.PRECLAIM:
             # Not command eligible; no control lane could have taken this claim.
-            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal")
+            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal", time=time)
         elif record in self._pending:
             del self._pending[record]
-            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal")
+            self._retired(record, _RetirementProof.NOT_SUBMITTED, "pending_withdrawal", time=time)
         else:
             with self._handoff_lock:
                 withdrawn = self._command is record
                 if withdrawn:
                     self._command = None
             if withdrawn:
-                self._retired(record, _RetirementProof.NOT_SUBMITTED, "command_withdrawal")
+                self._retired(record, _RetirementProof.NOT_SUBMITTED, "command_withdrawal", time=time)
 
     def _advance(self) -> None:
         if self._state not in ("ready", "closing"):
@@ -609,22 +686,22 @@ class ComputeGuard:
         for record in tuple(self._waiting):
             error = record.expiry(now)
             if error is not None:
-                self._remove_waiting(record, "expiry")
+                self._remove_waiting(record, "expiry", time=now)
                 self._deliver(record, error=error)
                 self._withdraw(record)
         for record in tuple(self._active):
             if not record.result.done():
                 error = record.expiry(now)
                 if error is not None:
-                    self._deliver(record, error=error)
-                    self._withdraw(record)
+                    self._deliver(record, error=error, abandoned_at=now)
+                    self._withdraw(record, time=now)
         while (self._state == "ready" and self._shared is None
                and self._waiting and len(self._active) < self._slots):
             record = next(iter(self._waiting))
             reserve_at = self._loop.time()
             error = record.expiry(reserve_at)
             if error is not None:
-                self._remove_waiting(record, "expiry")
+                self._remove_waiting(record, "expiry", time=reserve_at)
                 self._deliver(record, error=error)
             elif self._fits_memory(record.estimated_bytes):
                 del self._waiting[record]
@@ -643,7 +720,7 @@ class ComputeGuard:
                 reserve_at = self._loop.time()
                 error = older.expiry(reserve_at)
                 if error is not None:
-                    self._remove_waiting(older, "expiry")
+                    self._remove_waiting(older, "expiry", time=reserve_at)
                     self._deliver(older, error=error)
                 elif self._fits_memory(older.estimated_bytes):
                     self._shared.claim(older, AdmissionMode.WAIT, reserve_at)
@@ -789,7 +866,9 @@ class ComputeGuard:
                 # standalone's generation-wide freeze/retirement behavior;
                 # the local no-submit evidence itself is already definitive.
                 if self._shared is None:
-                    self._record_retirement(record, _RetirementProof.NOT_SUBMITTED)
+                    if (self._record_retirement(record, _RetirementProof.NOT_SUBMITTED)
+                            and self._telemetry is not None):
+                        self._metric("state")
                 else:
                     self._retired(record, _RetirementProof.NOT_SUBMITTED, "submit_rejected")
                 self._fail()
@@ -872,7 +951,8 @@ class ComputeGuard:
             # A peer's late backend result cannot prove generation retirement.
             if proof is _RetirementProof.NOT_SUBMITTED:
                 if self._shared is None:
-                    self._record_retirement(record, proof)
+                    if self._record_retirement(record, proof) and self._telemetry is not None:
+                        self._metric("state")
                 else:
                     self._retired(record, proof, retirement)
                     self._shared.drive()
@@ -883,9 +963,14 @@ class ComputeGuard:
         self._deliver(record, value, record.expiry(delivery_at) or error, time=delivery_at)
         self._advance()
 
-    def _stop_admission(self, *, graceful: bool = False) -> None:
+    def _stop_admission(self, *, graceful: bool = False,
+                        abandoned_at: float | None = None) -> None:
         assert self._loop is not None
         now = self._loop.time()
+        # Graceful error selection uses the clock at disarm. Metrics can
+        # observe an earlier state or gate transition that ended eligibility.
+        if abandoned_at is None:
+            abandoned_at = now
 
         def error(record: Record) -> Exception:
             return (record.expiry(now) if graceful else None) or self._unavailable()
@@ -893,37 +978,48 @@ class ComputeGuard:
         self._cancel_timer()
         for record in tuple(self._waiting):
             self._deliver(record, error=error(record))
-            self._remove_waiting(record, "admission_stopped")
+            self._remove_waiting(record, "admission_stopped", time=abandoned_at)
         for record in tuple(self._active):
             if record.phase is _ClaimPhase.PRECLAIM or record in self._pending:
-                self._deliver(record, error=error(record))
-                self._withdraw(record)
+                self._deliver(record, error=error(record), abandoned_at=abandoned_at)
+                self._withdraw(record, time=abandoned_at)
         with self._handoff_lock:
             command = self._command
             if command is not None:
                 self._command = None
         if command is not None:
-            self._retired(command, _RetirementProof.NOT_SUBMITTED, "command_withdrawal")
-            self._deliver(command, error=error(command))
+            self._retired(command, _RetirementProof.NOT_SUBMITTED, "command_withdrawal",
+                          time=abandoned_at)
+            self._deliver(command, error=error(command), abandoned_at=abandoned_at)
 
     def _mark_uncertain(self) -> None:
         # All records left after confirmed pre-handoff withdrawals may
         # still be owned by the failing backend generation.
         for record in self._active:
-            if record.retirement is None:
+            if record.retirement is None and record.phase is not _ClaimPhase.UNCERTAIN:
+                if self._telemetry is not None:
+                    self._telemetry_uncertain += 1
                 record.phase = _ClaimPhase.UNCERTAIN
             # The original standalone trace labels every claim conservatively
             # held until generation retirement, including launcher rejection.
             self._event("uncertain", record)
+        if self._telemetry is not None:
+            self._metric("state")
 
     def _fail(self) -> None:
         newly_failed = self._state != "failed"
+        abandoned_at = None
+        if newly_failed and self._telemetry is not None:
+            assert self._loop is not None
+            abandoned_at = self._loop.time()
         self._state = "failed"
         if newly_failed:
+            if self._telemetry is not None:
+                self._metric("state")
             self._event("state")
         if self._shared is not None:
-            self._shared.stop()
-        self._stop_admission()
+            self._shared.stop(abandoned_at=abandoned_at)
+        self._stop_admission(abandoned_at=abandoned_at)
         if newly_failed:
             self._mark_uncertain()
         assert self._loop is not None
@@ -951,15 +1047,22 @@ class ComputeGuard:
         self._owner()
         if self._state == "new":
             self._state = "closed"
+            self._metrics_closed()
             return
         if self._state == "closed":
             return
+        abandoned_at = None
         if self._state not in ("failed", "closing"):
+            if self._telemetry is not None:
+                assert self._loop is not None
+                abandoned_at = self._loop.time()
             self._state = "closing"
+            if self._telemetry is not None:
+                self._metric("state")
             self._event("state")
         if self._shared is not None:
-            self._shared.stop()
-        self._stop_admission(graceful=self._state == "closing")
+            self._shared.stop(abandoned_at=abandoned_at)
+        self._stop_admission(graceful=self._state == "closing", abandoned_at=abandoned_at)
         self._ensure_teardown()
         if self._state == "closing" and self._slots:
             self._advance()
@@ -1055,6 +1158,7 @@ class ComputeGuard:
             fd, self._dns_profile_lock = self._dns_profile_lock, None
             os.close(fd)
         self._state = "closed"
+        self._metrics_closed()
         self._event("state")
 
     async def _close_resilient(self) -> None:

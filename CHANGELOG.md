@@ -4,6 +4,21 @@ All notable changes will be recorded here. Version `0.1.0` is published as a
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
 PyPI publication is deferred.
 
+## 0.4.0 — Unreleased
+
+- Optional [Prometheus metrics](docs/observability.md) for Guard calls,
+  admission, and reservation lifetime. Operators can separately observe
+  committed coordinator and project counts through the private admin listener.
+- Read-only `config`, `doctor`, and `coordinator doctor` commands with
+  versioned JSON output.
+
+The approved [functional scope](docs/design/11-observability.md#p4-r--v040-functional-release-acceptance)
+covers the established standalone and Linux shared deployment profiles.
+Phase 3 policies retain their opt-in preview status. P4-04 reference
+overhead measurements and full P4-G qualification remain open.
+The release candidate is unpublished pending final candidate verification
+and D-08 approval for GitHub Releases.
+
 ## 0.3.0 — 2026-12-16
 
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.3.0).

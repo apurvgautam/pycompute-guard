@@ -22,6 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC_EXAMPLES = {
     "examples/standalone.py",
     "examples/fastapi_app.py",
+    "examples/django_asgi/README.md",
+    "examples/django_asgi/app.py",
+    "examples/django_asgi/requirements.txt",
+    "examples/django_asgi/settings.py",
+    "examples/django_asgi/views.py",
     "examples/shared_native/README.md",
     "examples/shared_native/app.py",
     "examples/shared_native/provision.py",
@@ -50,6 +55,7 @@ REQUIRED_DOCS = {
 }
 DIRTY_FILES = {
     "examples/unreviewed.py",
+    "examples/django_asgi/unreviewed.py",
     "docs/unreviewed.md",
     "docs/design/unreviewed.md",
     *{
@@ -164,7 +170,7 @@ print(json.dumps({
 }))
 """, cwd=tmp_path,
     ))
-    assert installed["version"] == metadata["Version"] == "0.3.0"
+    assert installed["version"] == metadata["Version"] == "0.4.0"
     assert set(installed["extras"]) == set(metadata.get_all("Provides-Extra"))
     assert {"shared", "coordinator", "fastapi", "dev"} <= set(installed["extras"])
     assert set(installed["requirements"]) == set(metadata.get_all("Requires-Dist"))

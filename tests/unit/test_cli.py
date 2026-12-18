@@ -1,5 +1,6 @@
 """Strict syntax, sanitized failures and v1 rendering for CLI inspection."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from importlib.metadata import version
 import json
@@ -9,6 +10,7 @@ import pytest
 
 from pycompute_guard import cli
 from pycompute_guard.config import GuardConfig
+from pycompute_guard.errors import ConfigurationError
 from pycompute_guard.resources import (
     CPUReport, MemoryReport, Observation, CgroupProvenance, ResourceReport,
     _budget, _identify,
@@ -151,3 +153,86 @@ def test_human_diagnostic_and_secret_errors(capsys):
     assert cli.main(["inspect", "--max-queue=secret"]) == 2
     out = capsys.readouterr()
     assert not out.out and "secret" not in out.err
+
+
+def test_config_projects_validated_manual_budget_and_ordered_recommendations(capsys):
+    def report(config):
+        raw = fixture_report(config)
+        return replace(raw, platform="private-platform", observations=(
+            replace(raw.observations[0], reason="private/path"),
+        ))
+
+    with patch.object(cli, "inspect_resources", side_effect=report) as inspect:
+        assert cli.main([
+            "config", "--json", "--max-workers=01", "--max-queue=0",
+            "--queue-timeout=none", "--response-timeout=0e-999",
+        ]) == 0
+    inspect.assert_called_once_with(GuardConfig(
+        max_workers=1, max_queue=0, queue_timeout=None, response_timeout=0,
+    ))
+    out = capsys.readouterr()
+    assert not out.err and len(out.out.splitlines()) == 1
+    assert json.loads(out.out) == {
+        "schema_version": 1, "command": "config", "status": "ok", "error": None,
+        "result": {"context": "inspection", "budget": {
+            "max_workers": 1, "max_queue": 0, "queue_timeout": None,
+            "response_timeout": 0.0, "workers_origin": "manual", "queue_origin": "manual",
+        }, "recommendations": [
+            "VERIFY_LAUNCH_CONTEXT", "REVIEW_MANUAL_WORKER_LIMIT", "VERIFY_RUNTIME_WORKERS",
+        ]},
+    }
+
+
+@pytest.mark.parametrize("complete,ceiling,expected", [
+    (True, 1.5, "ok"), (True, None, "unknown"), (False, 1.5, "unknown"),
+])
+def test_doctor_distinguishes_inspection_from_runtime_verification(complete, ceiling, expected, capsys):
+    def report(config):
+        raw = fixture_report(config)
+        return replace(raw, cpu=replace(raw.cpu, complete=complete, effective_ceiling=ceiling))
+
+    with patch.object(cli, "inspect_resources", side_effect=report) as inspect:
+        assert cli.main(["doctor", "--json", "--queue-timeout=.25"]) == 0
+    inspect.assert_called_once_with(GuardConfig(queue_timeout=.25))
+    out = capsys.readouterr()
+    assert not out.err and len(out.out.splitlines()) == 1
+    recommendations = ["VERIFY_RUNTIME_WORKERS"]
+    if expected == "unknown":
+        recommendations.insert(0, "VERIFY_LAUNCH_CONTEXT")
+    assert json.loads(out.out) == {
+        "schema_version": 1, "command": "doctor", "status": "ok", "error": None,
+        "result": {"context": "inspection", "checks": {
+            "budget": "ok", "cpu_context": expected, "launcher": "unknown", "workers": "unknown",
+        }, "recommendations": recommendations},
+    }
+
+
+@pytest.mark.parametrize("command", ["config", "doctor"])
+@pytest.mark.parametrize("error,code,exit_code", [
+    (ConfigurationError("private/path"), "INVALID_CONFIGURATION", 2),
+    (RuntimeError("private/path"), "DIAGNOSTIC_FAILURE", 1),
+])
+def test_recommendation_errors_have_null_result(command, error, code, exit_code, capsys):
+    with patch.object(cli, "inspect_resources", side_effect=error):
+        assert cli.main([command, "--json"]) == exit_code
+        out = capsys.readouterr()
+        assert not out.err and len(out.out.splitlines()) == 1
+        assert json.loads(out.out) == {
+            "schema_version": 1, "command": command, "status": "error", "result": None,
+            "error": {"code": code},
+        }
+        assert cli.main([command]) == exit_code
+        assert capsys.readouterr() == ("", f"pycompute-guard: {code}\n")
+
+
+def test_config_human_uses_selected_auto_budget_and_renders_null_as_unknown(capsys):
+    with patch.object(cli, "inspect_resources", side_effect=fixture_report):
+        assert cli.main(["config"]) == 0
+    out = capsys.readouterr()
+    assert not out.err
+    assert out.out.splitlines() == [
+        "context: inspection", "budget.max_workers: 1", "budget.max_queue: 2",
+        "budget.queue_timeout: 1.0", "budget.response_timeout: unknown",
+        "budget.workers_origin: auto", "budget.queue_origin: auto",
+        "recommendations: VERIFY_LAUNCH_CONTEXT, VERIFY_RUNTIME_WORKERS",
+    ]

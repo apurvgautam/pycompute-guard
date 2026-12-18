@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycompute-guard"
-version = "0.3.0"
+version = "0.4.0"
 description = "Foundation for bounded CPU-work admission in Python applications"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,12 +19,14 @@ pycompute-guard = "pycompute_guard.cli:main"
 fastapi = ["fastapi>=0.165,<0.166"]
 shared = ["httpx>=0.28,<0.29"]
 coordinator = ["h11>=0.16,<0.17", "httpx>=0.28,<0.29"]
+prometheus = ["prometheus-client>=0.25,<1"]
 dev = [
     "build>=1.2,<2",
     "pytest>=8.3,<10",
     "pytest-asyncio>=0.26,<2",
     "mypy>=1.15,<3",
     "httpx>=0.28,<0.29",
+    "prometheus-client>=0.25,<1",
     "uvicorn>=0.34,<1",
 ]
 

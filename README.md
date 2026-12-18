@@ -133,6 +133,16 @@ is diagnostic, not a memory budget.
 Inspect in the same environment as the application and let guard startup
 revalidate the budget. See the [API design](docs/design/05-api.md) for details.
 
+The v0.4.0 candidate adds `pycompute-guard config --json` for the selected
+budget, `pycompute-guard doctor --json` for checks in the current launch
+context, and `pycompute-guard coordinator doctor --json` for an authorized
+observer check. The optional [Prometheus integration](docs/observability.md)
+tracks Guard outcomes, reservations and admission time in a dedicated
+registry. The [functional release scope](docs/design/11-observability.md#p4-r--v040-functional-release-acceptance)
+covers the established standalone and Linux shared deployment profiles.
+Reference overhead qualification remains open and GitHub publication
+requires separate approval.
+
 ## Local development
 
 ```sh

@@ -157,6 +157,9 @@ def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = Non
         shared = load_shared_config(args.shared_config, args.project)
     recipe = shared_matrix.mode_settings(args.envelope, args.mode)
     guarded = recipe["guard"]
+    collection_window = getattr(args, "collection_window_ns", None)
+    if collection_window is not None and args.mode != 5:
+        raise ValueError("Shared telemetry comparison requires mode 5")
     # The same fixed callable and bytes execute in all six modes.
     payloads = {0: b"", 65536: b"\x07" * 65536}
     payload_hashes = {size: hashlib.sha256(data).hexdigest() for size, data in payloads.items()}
@@ -170,6 +173,7 @@ def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = Non
         direct = None
         collector = None
         monitor = None
+        scrapes = None
         try:
             _write_json(output / "server-settings.json", {
                 "schema_version": 1, "mode": args.mode, "mode_name": recipe["name"],
@@ -187,7 +191,12 @@ def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = Non
                 "direct_policy_queue_wait": None,
             })
             if guarded:
-                guard = ComputeGuard(local, shared=shared)
+                if collection_window is not None:
+                    from benchmarks.telemetry_scrape import GuardScrapes
+
+                    scrapes = GuardScrapes(collection_window, output / "prometheus.jsonl")
+                guard = (ComputeGuard(local, shared=shared) if scrapes is None
+                         else ComputeGuard(local, shared=shared, telemetry=scrapes.collector))
                 if shared is not None:
                     collector = shared_trace_collector.Collector(output)
                     guard._shared_trace = collector.trace
@@ -204,6 +213,8 @@ def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = Non
                     raise ValueError("actual guard budget mismatches benchmark recipe")
                 if shared is not None and (guard._shared is None or guard._shared.capacity != args.slots):
                     raise ValueError("actual shared lane count mismatches benchmark recipe")
+                if scrapes is not None:
+                    scrapes.start()
                 app.state.adapter = FastAPIAdapter(guard)
             else:
                 # Pure direct pool: one non-allocating, pre-start resource
@@ -239,6 +250,8 @@ def build_app(args: argparse.Namespace, *, enrollment: SharedConfig | None = Non
                         await collector.finish()
             if direct is not None:
                 await direct.close()
+            if scrapes is not None:
+                await scrapes.join()
             event(log, "closed", "server")
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -304,6 +317,7 @@ def main() -> None:
     parser.add_argument("--trace-sha256", required=True)
     parser.add_argument("--shared-config", type=Path)
     parser.add_argument("--policy-off", action="store_true")
+    parser.add_argument("--collection-window-ns", nargs=2, type=int, metavar=("ORIGIN", "END"))
     args = parser.parse_args()
     try:
         app = build_app(args)

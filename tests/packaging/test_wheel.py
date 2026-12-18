@@ -12,6 +12,13 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+DJANGO_EXAMPLE_FILES = {
+    "examples/django_asgi/README.md",
+    "examples/django_asgi/app.py",
+    "examples/django_asgi/requirements.txt",
+    "examples/django_asgi/settings.py",
+    "examples/django_asgi/views.py",
+}
 
 
 def run(*args: str, cwd: Path) -> None:
@@ -53,7 +60,7 @@ def test_sdist_contents(distribution: Path) -> None:
             "src/pycompute_guard/__init__.py", "src/pycompute_guard/py.typed",
             "PKG-INFO",
         }
-        assert required <= names.keys()
+        assert required | DJANGO_EXAMPLE_FILES <= names.keys()
         assert not any(name.startswith(("tests/", "benchmarks/", ".git/")) for name in names)
         assert "CHECKLIST.md" not in names
         assert "docs/release-readiness.md" not in names
@@ -242,3 +249,90 @@ else:
     assert b'pycompute_guard_local_reservations{mode="standalone",state="charged"} 0' in generate_latest(registry)
 """, str(enabled), cwd=tmp_path,
     )
+
+
+@pytest.mark.parametrize("suffix", ["*.whl", "*.tar.gz"])
+def test_installed_django_example(distribution: Path, tmp_path: Path, suffix: str) -> None:
+    """Run the source-distributed recipe against each installed archive."""
+    (sdist,) = distribution.glob("*.tar.gz")
+    with tarfile.open(sdist, "r:gz") as archive:
+        for path in DJANGO_EXAMPLE_FILES:
+            member = archive.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/{path}")
+            assert member is not None
+            destination = tmp_path / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(member.read())
+
+    (artifact,) = distribution.glob(suffix)
+    environment = tmp_path / "env"
+    venv.EnvBuilder(with_pip=True).create(environment)
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    run(str(python), "-m", "pip", "install", "--disable-pip-version-check", str(artifact), cwd=tmp_path)
+    run(
+        str(python), "-I", "-c",
+        'from importlib.util import find_spec; import pycompute_guard; assert find_spec("django") is None',
+        cwd=tmp_path,
+    )
+    run(str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r",
+        "examples/django_asgi/requirements.txt", cwd=tmp_path)
+    run(str(python), "-m", "pip", "check", cwd=tmp_path)
+    smoke = tmp_path / "django_smoke.py"
+    smoke.write_text(
+        """
+import asyncio
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import socket
+import sys
+
+import django
+import pycompute_guard
+import uvicorn
+
+from examples.django_asgi.app import app
+
+
+def submit(host, port):
+    conn = HTTPConnection(host, port, timeout=10)
+    try:
+        conn.request("POST", "/compute", b'{"n":4}', {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        return response.status, json.load(response)
+    finally:
+        conn.close()
+
+
+async def main():
+    assert Path(pycompute_guard.__file__).resolve().is_relative_to(Path(sys.prefix))
+    assert django.get_version() == "5.2.20"
+    assert uvicorn.__version__ == "0.58.0"
+    server = uvicorn.Server(uvicorn.Config(
+        app, lifespan="on", http="h11", ws="none", access_log=False, log_level="critical",
+    ))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        host, port = listener.getsockname()
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(15):
+                while not server.started:
+                    if serving.done():
+                        raise RuntimeError("Server exited during startup")
+                    await asyncio.sleep(.01)
+                status, result = await asyncio.to_thread(submit, host, port)
+                assert status == 200
+                assert result == {"result": 14}
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 15)
+    assert app.guard is None
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+""",
+        encoding="utf-8",
+    )
+    run(str(python), "-E", "-s", str(smoke), cwd=tmp_path)

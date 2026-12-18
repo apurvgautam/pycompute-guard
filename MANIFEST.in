@@ -21,6 +21,11 @@ include docs/design/11-observability.md
 # Explicit reviewed static example allowlist: no recursive directory globs.
 # Include the hybrid example's offline check because its guide invokes it.
 include examples/standalone.py examples/fastapi_app.py
+include examples/django_asgi/README.md
+include examples/django_asgi/app.py
+include examples/django_asgi/requirements.txt
+include examples/django_asgi/settings.py
+include examples/django_asgi/views.py
 include examples/shared_native/README.md
 include examples/shared_native/app.py
 include examples/shared_native/provision.py

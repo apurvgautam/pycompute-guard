@@ -12,7 +12,12 @@ PyPI publication is deferred.
 - Read-only `config`, `doctor`, and `coordinator doctor` commands with
   versioned JSON output.
 
-Reference overhead measurements and release acceptance remain open under P4-G.
+The approved [functional scope](docs/design/11-observability.md#p4-r--v040-functional-release-acceptance)
+covers the established standalone and Linux shared deployment profiles.
+Phase 3 policies retain their opt-in preview status. P4-04 reference
+overhead measurements and full P4-G qualification remain open.
+The release candidate is unpublished pending final candidate verification
+and D-08 approval for GitHub Releases.
 
 ## 0.3.0 — 2026-12-16
 

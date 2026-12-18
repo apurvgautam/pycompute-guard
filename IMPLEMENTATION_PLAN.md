@@ -165,6 +165,15 @@ Use the existing `tests/unit/test_guard_trace.py`, `tests/unit/test_shared_admis
 
 The initial proposal covers metrics and CLI diagnostics. Any dashboard requires a separate scope decision after their verification.
 
+**v0.4.0 functional release gate.** P4-R is the approved path for
+observability on the established standalone and Linux shared profiles.
+Require exact candidate hosted platform and deployment verification,
+independent functional acceptance, a clean wheel and source distribution
+build, installed-package checks and recorded SHA-256 hashes. P4-04
+reference runs and full P4-G qualification remain open. D-08 separately
+authorizes the verified source, artifacts and publication channel.
+[Approved P4-R scope](docs/design/11-observability.md#p4-r--v040-functional-release-acceptance)
+
 ## Phase 5 — Ecosystem expansion
 
 **Models:** Sol for adapters and research. Terra for operator-facing checks, examples, and approved visual work. Sol verifies safety-sensitive changes. **Work:** P5-01 through P5-04 and any newly approved integration rows.

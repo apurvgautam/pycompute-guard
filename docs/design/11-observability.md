@@ -16,6 +16,53 @@ and of the proposed multi-process topology. The initial D-06 scope is the
 metrics and CLI specified here. Any dashboard needs separate approval and a
 checklist item after metrics and CLI verification.
 
+## P4-R — v0.4.0 functional release acceptance
+
+**Status** · Functional scope approved on 2026-12-18 (L-315). Final
+candidate verification and D-08 publication approval are pending.
+
+Release optional Prometheus collection and read-only diagnostics for the
+established standalone and Linux shared profiles. The standalone scope
+includes the existing FastAPI adapter. Shared scope covers the approved
+single-host native Linux, private Docker Compose, native/container hybrid,
+and restricted mixed numeric/DNS configurations. The collectors use a
+caller-owned private registry and the coordinator collector uses authorized
+private admin observations. The console and module entrypoints provide
+`config`, `doctor`, and `coordinator doctor` with versioned JSON output.
+The Phase 3 policies retain their opt-in preview status. Multi-process
+qualification, dashboards, bundled scrape serving, and new deployment
+profiles are outside the v0.4.0 scope.
+
+| Required check | Evidence on the verification baseline |
+| --- | --- |
+| Metric accuracy, bounded labels, and reservation safety | Independent audit L-302 exercised real TLS, SQLite and worker lifecycles. It checked committed grants, retirement and restart uncertainty, both exposition formats, maximum project tenancy, and independently timed histogram observations. The functional checks in [section 5](#5-p4-g-verification-and-reference-evidence) and applicable prior safety gates remain required. |
+| Permissions, diagnostics, and compatibility | L-288 and L-302 cover read-only CLI schema and entrypoint parity, observer role scope, and filtered diagnostic and collector output. L-303 covers clean dependency isolation and installed behavior. |
+| Platform and deployment regressions | L-312 records 12 passing CI jobs for CPython 3.11–3.14 across Linux x86-64, macOS ARM64 and Windows x86-64. Four Linux x86-64 deployment smoke jobs passed for native, private Compose, hybrid and restricted mixed numeric/DNS. [Platform CI](https://github.com/apurvgautam/pycompute-guard/actions/runs/50070494501) · [Deployment smoke](https://github.com/apurvgautam/pycompute-guard/actions/runs/50070494416) |
+| Package integrity and installed behavior | L-303 records strict Twine checks, 60 fresh installs spanning both archives and the applicable extras, installed CLI and spawn checks, and SHA-256 hashes. L-312 binds all 94 sdist source files and 50 wheel package files to the frozen source. |
+
+The evidence baseline is commit
+`bdd03ea8595130498e899f2ccc3f78f0571a9322` on
+[`phase4-evidence/v040`](https://github.com/apurvgautam/pycompute-guard/tree/phase4-evidence/v040).
+
+Freeze the final documented candidate. Run hosted platform and deployment checks for that revision.
+Rebuild the wheel and source distribution from clean source with the
+approved documentation, verify archive contents against Git, run strict
+Twine checks, and test both archives in isolated environments with and
+without the applicable extras. Record fresh SHA-256 hashes. The independent
+release audit must reconcile prior evidence against the final diff and
+verify the published claims, functional gates, installed behavior and
+archive provenance. The proposed publication channel is GitHub Releases only.
+D-08 must name the exact source revision, wheel and source archive hashes,
+and channel before publication. Verify the tag and downloaded assets after
+publication.
+
+P4-04 overhead measurements and P4-G qualification remain open. The release
+scope carries no measured goodput, latency, CPU or memory overhead claims.
+The checklist and reference environment specification are checkout resources.
+The native and Compose reference trials still require a dedicated Linux
+x86-64 host with at least eight logical CPUs and 16 GiB of RAM. P3-G
+qualification also stays open.
+
 ## 1. Enablement and ownership
 
 Provide the optional `pycompute-guard[prometheus]` extra backed by

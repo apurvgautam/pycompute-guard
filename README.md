@@ -3,27 +3,27 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
-standalone MVP and opt-in Linux shared admission are available in the
-[GitHub v0.4.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.4.0).
+[GitHub v0.5.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.5.0)
+adds a standalone Django ASGI example and includes opt-in Linux shared admission.
 The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
 retains those deployment profiles and adds opt-in experimental previews
 of weighted admission, estimated memory budgets and adaptive admission.
 
 ## Installation
 
-Install the `v0.4.0` tagged source with either pip or uv:
+Install the `v0.5.0` tagged source with pip or uv.
 
 ```sh
-python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
 # Or, in a uv-managed project:
-uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
 ```
 
-For the FastAPI adapter, request the extra using either tool:
+For the FastAPI adapter, request the extra when installing.
 
 ```sh
-python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
-uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
 ```
 
 These are alternative packaging tools. Installing from GitHub requires Git and

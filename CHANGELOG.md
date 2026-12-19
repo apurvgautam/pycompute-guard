@@ -1,10 +1,12 @@
 # Changelog
 
-All notable changes will be recorded here. Version `0.1.0` is published as a
-[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
+All notable changes are recorded here. Distributions are available from
+[GitHub Releases](https://github.com/apurvgautam/pycompute-guard/releases).
 PyPI publication is deferred.
 
-## 0.5.0 — Unreleased
+## 0.5.0 — 2026-12-19
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.5.0).
 
 - Added a [Django ASGI example](examples/django_asgi/README.md) for standalone
   HTTP with Django 5.2 and one Uvicorn worker. The example covers Guard

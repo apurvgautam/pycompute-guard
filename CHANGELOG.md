@@ -1,10 +1,22 @@
 # Changelog
 
-All notable changes will be recorded here. Version `0.1.0` is published as a
-[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.1.0);
+All notable changes are recorded here. Distributions are available from
+[GitHub Releases](https://github.com/apurvgautam/pycompute-guard/releases).
 PyPI publication is deferred.
 
-## 0.4.0 — Unreleased
+## 0.5.0 — 2026-12-19
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.5.0).
+
+- Added a [Django ASGI example](examples/django_asgi/README.md) for standalone
+  HTTP with Django 5.2 and one Uvicorn worker. The example covers Guard
+  startup, shutdown, overload responses and capacity accounting after client
+  disconnects. The source distribution includes the example and its pinned
+  requirements.
+
+## 0.4.0 — 2026-12-18
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.4.0).
 
 - Optional [Prometheus metrics](docs/observability.md) for Guard calls,
   admission, and reservation lifetime. Operators can separately observe
@@ -16,8 +28,6 @@ The approved [functional scope](docs/design/11-observability.md#p4-r--v040-funct
 covers the established standalone and Linux shared deployment profiles.
 Phase 3 policies retain their opt-in preview status. P4-04 reference
 overhead measurements and full P4-G qualification remain open.
-The release candidate is unpublished pending final candidate verification
-and D-08 approval for GitHub Releases.
 
 ## 0.3.0 — 2026-12-16
 

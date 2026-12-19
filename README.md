@@ -4,26 +4,26 @@ pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
 standalone MVP and opt-in Linux shared admission are available in the
-[GitHub v0.3.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.3.0).
+[GitHub v0.4.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.4.0).
 The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
 retains those deployment profiles and adds opt-in experimental previews
 of weighted admission, estimated memory budgets and adaptive admission.
 
 ## Installation
 
-Install the `v0.3.0` tagged source with either pip or uv:
+Install the `v0.4.0` tagged source with either pip or uv:
 
 ```sh
-python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.3.0'
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
 # Or, in a uv-managed project:
-uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.3.0'
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
 ```
 
 For the FastAPI adapter, request the extra using either tool:
 
 ```sh
-python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.3.0'
-uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.3.0'
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.4.0'
 ```
 
 These are alternative packaging tools. Installing from GitHub requires Git and
@@ -75,6 +75,13 @@ python -m uvicorn examples.fastapi_app:app --workers 1
 Each server worker creates its own guard and budget. See the
 [FastAPI guide](docs/fastapi.md) for lifecycle setup, request handling and the
 example endpoints.
+
+## Django ASGI example
+
+Run the [Django ASGI example](examples/django_asgi/README.md) from this
+checkout or its source distribution. It uses one standalone Guard with
+Django 5.2 and one Uvicorn application worker with ASGI lifespan enabled.
+Install the sample's pinned dependencies from its requirements file.
 
 ## Shared admission
 
@@ -133,15 +140,14 @@ is diagnostic, not a memory budget.
 Inspect in the same environment as the application and let guard startup
 revalidate the budget. See the [API design](docs/design/05-api.md) for details.
 
-The v0.4.0 candidate adds `pycompute-guard config --json` for the selected
+Version 0.4.0 added `pycompute-guard config --json` for the selected
 budget, `pycompute-guard doctor --json` for checks in the current launch
 context, and `pycompute-guard coordinator doctor --json` for an authorized
 observer check. The optional [Prometheus integration](docs/observability.md)
 tracks Guard outcomes, reservations and admission time in a dedicated
 registry. The [functional release scope](docs/design/11-observability.md#p4-r--v040-functional-release-acceptance)
 covers the established standalone and Linux shared deployment profiles.
-Reference overhead qualification remains open and GitHub publication
-requires separate approval.
+Reference overhead qualification remains open.
 
 ## Local development
 
@@ -153,7 +159,7 @@ python -m build
 ```
 
 The base distribution has no third-party runtime dependencies. The `fastapi`
-extra installs the adapter dependency. The candidate's `shared` and
+extra installs the adapter dependency. The `shared` and
 `coordinator` extras install optional HTTPS transport dependencies; standalone
 usage still needs neither. Packaging tests
 build and install a wheel in clean environments outside the source tree; build

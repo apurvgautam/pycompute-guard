@@ -191,6 +191,96 @@ verified clean fixture, review the exact generated path and manually remove only
 that fixture directory, the separate wheelhouse and uniquely tagged fixture
 image if no longer needed. No broad Docker pruning or deletion is needed.
 
+## Optional Docker CPU and memory limits
+
+This walkthrough targets one native Linux x86-64 host with a local rootful
+Docker Engine, Compose, cgroup v2 and the CPython 3.12 example image. Use the
+operator's existing access to the local Docker socket. The containers have no
+Docker socket and their cgroup mounts are read-only. A Docker Desktop run
+reports observations inside its Linux guest and cannot validate the native host
+scope.
+
+The optional file sets **one CPU of bandwidth** and a **384 MiB memory ceiling**
+on each app and the coordinator. CPU bandwidth is time across eligible CPUs.
+The worker's affinity can include several CPUs. The Compose settings do not
+change the one-worker app budget or the shared **`G=1`** grant budget. Each
+memory ceiling applies to the entire container, including the Guard parent,
+spawn overhead and worker. Record the Docker and Compose versions, kernel,
+base and fixture image IDs, and fixture dependency versions for each verification.
+[Compose service settings](https://docs.docker.com/reference/compose-file/services/)
+· [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/)
+
+Start with a fresh, separately named fixture and the image and numeric-IP
+provisioning steps above. Select the limits file explicitly for the bounded
+project. Use the resulting command for every launch, status and cleanup.
+
+```sh
+pcg_limited() { pcg -f examples/shared_compose/compose.limits.yaml "$@"; }
+pcg --profile '*' config
+pcg_limited --profile '*' config
+pcg_limited run --rm --no-deps bootstrap
+pcg_limited up -d --no-deps coordinator
+pcg_limited run --rm --no-deps operator
+```
+
+Confirm the coordinator reports READY in the new domain with `G=1` and zero
+active, queued and uncertain grants. Use the existing runtime identity, mount
+and network checks. The default rendering has no resource settings. The
+bounded rendering adds the CPU, memory and private cgroup namespace settings
+to the two apps and coordinator.
+
+The readback command runs one synthetic CPU job per app and holds each worker
+at a checkpoint for up to 90 seconds. Launch app A and wait for its logs to
+report that the worker is ready for readback.
+
+```sh
+a="$COMPOSE_PROJECT_NAME-readback-a"
+b="$COMPOSE_PROJECT_NAME-readback-b"
+pcg_limited run -d --no-deps --name "$a" app-a python /example/read_limits.py work
+docker logs "$a"
+python3 examples/shared_compose/read_limits.py check "$a"
+```
+
+The operator's `check` command compares the Engine settings with independent
+kernel reads from the live worker's PID namespace and the package probe that ran
+inside that worker. It checks the worker's PID, parent, start time and cgroup
+membership, then reads `cpu.max`, `memory.max`, affinity and the effective cpuset.
+On the native host it also maps the worker to its host PID and walks the
+host-visible controller ancestry. The output lists tighter ancestor limits
+where readable and identifies unavailable ancestor controls. Required live
+worker evidence must agree for the command to succeed. The package may report
+a finite quota ratio as a diagnostic on a kernel for which its CPU quota
+applicability check is incomplete. Preserve that distinction in the readback.
+[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+After app A's readback succeeds, start app B while app A remains held. Repeat
+operator status until you observe one active and one queued grant, then release A.
+
+```sh
+pcg_limited run -d --no-deps --name "$b" app-b python /example/read_limits.py work
+pcg_limited run --rm --no-deps operator
+docker exec "$a" touch /tmp/pcg-limit-readback/release
+test "$(docker wait "$a")" = 0
+docker logs "$b"
+```
+
+After app B logs that its worker is ready, check and release it.
+
+```sh
+python3 examples/shared_compose/read_limits.py check "$b" &&
+  docker exec "$b" touch /tmp/pcg-limit-readback/release
+test "$(docker wait "$b")" = 0
+docker logs "$a"
+docker logs "$b"
+pcg_limited run --rm --no-deps operator
+```
+
+Confirm both jobs logged worker checksums and the authenticated status has zero
+active, queued and uncertain grants. Remove these two exited app containers with
+`docker rm "$a" "$b"`, then run `pcg_limited stop coordinator` and
+`pcg_limited down --remove-orphans`. Preserve the ledger if either job or
+observation fails and follow the fixture ownership and cleanup steps above.
+
 ## Example smoke scope
 
 An earlier Compose configuration with a DNS origin was exercised on Docker Desktop's Linux ARM64 VM, using a locally

@@ -115,7 +115,7 @@ os.execvp("pycompute-guard", ["pycompute-guard", "coordinator", "status",
 
 
 class ComposeSmoke:
-    def __init__(self, fixture_parent: Path) -> None:
+    def __init__(self, fixture_parent: Path, *, resource_limits: bool = False) -> None:
         self.project = f"pcg-smoke-{uuid.uuid4().hex}"
         self.image = f"pcg-example:{self.project}"
         self.root = fixture_parent / "enrollment"
@@ -128,11 +128,18 @@ class ComposeSmoke:
         self.image_built = False
         self.numeric_address: str | None = None
         self.network_id: str | None = None
+        self.resource_limits = resource_limits
 
-    def compose(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def command(self, *, bounded: bool) -> list[str]:
         command = ["docker", "compose", "--project-name", self.project, "-f", str(EXAMPLE / "compose.yaml")]
         if self.numeric_address is not None:
             command.extend(["-f", str(self.root / "network.json")])
+        if bounded:
+            command.extend(["-f", str(EXAMPLE / "compose.limits.yaml")])
+        return command
+
+    def compose(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        command = self.command(bounded=self.resource_limits)
         return run(*command, *args, env=self.env, **kwargs)
 
     def provision_numeric(self) -> None:
@@ -245,7 +252,7 @@ class ComposeSmoke:
                     and (fields["active"], fields["queued"], fields["uncertain"]) == (0, 0, 0),
                     "Expected closed slot with no charged work")
 
-    def build(self, machine: str, wheelhouse: Path | None) -> None:
+    def build(self, machine: str, wheelhouse: Path | None) -> dict:
         run("docker", "version")
         run("docker", "compose", "version")
         docker_machine, system, cpus, memory = run(
@@ -278,7 +285,13 @@ class ComposeSmoke:
         require(image["Os"] == "linux" and architecture(image["Architecture"]) == architecture(machine),
                 "Unexpected fixture image OS/architecture")
         print(f"Fixture image: {image['Id']}; architecture={image['Architecture']}", flush=True)
-        run("docker", "run", "--rm", "--network", "none", self.image, "python", "-m", "pip", "--disable-pip-version-check", "freeze")
+        freeze = run("docker", "run", "--rm", "--network", "none", self.image, "python", "-m",
+                     "pip", "--disable-pip-version-check", "freeze", capture=self.resource_limits).stdout
+        if freeze is not None:
+            print(freeze, end="", flush=True)
+        return {"base_id": base["Id"], "base_digests": base["RepoDigests"],
+                "fixture_id": image["Id"], "architecture": image["Architecture"],
+                "installed": freeze.splitlines() if freeze is not None else None}
 
     def exercise(self) -> None:
         self.provision_numeric()
@@ -386,15 +399,56 @@ def compose(machine: str, wheelhouse: Path | None) -> None:
                       "Do not expose its enrollment files.", flush=True)
 
 
+def compose_limits(machine: str, wheelhouse: Path, report: Path) -> None:
+    if not __package__:
+        sys.path.insert(0, str(ROOT))
+    from examples.shared_compose.read_limits import engine
+    from scripts.shared_compose_reopen import exercise
+    from scripts.shared_dns_guard_deployment import compose_preflight
+    from scripts.shared_dns_hybrid import cleanup_on_signal
+
+    compose_preflight()
+    runtime = engine()
+    print(f"Bounded Compose runtime: {json.dumps(runtime)}", flush=True)
+    with report.open("x") as evidence:
+        parent = Path(tempfile.mkdtemp(prefix=".pcg-compose-limits-", dir=Path.home())).resolve()
+        smoke = ComposeSmoke(parent, resource_limits=True)
+        with cleanup_on_signal(smoke, parent):
+            image = smoke.build(machine, wheelhouse)
+            result = exercise(smoke, parent, runtime=runtime)
+        require(not parent.exists(), "Bounded fixture files remained after teardown")
+        require(not run("docker", "ps", "-aq", "--filter",
+                        f"label=com.docker.compose.project={smoke.project}", capture=True).stdout.strip(),
+                "Bounded project containers remained after teardown")
+        require(not run("docker", "network", "ls", "-q", "--filter",
+                        f"label=com.docker.compose.project={smoke.project}", capture=True).stdout.strip(),
+                "Bounded project network remained after teardown")
+        require(not run("docker", "image", "ls", "-q", "--filter",
+                        f"reference={smoke.image}", capture=True).stdout.strip(),
+                "Bounded project image tag remained after teardown")
+        json.dump({**result, "image": image, "fixture_cleanup": True}, evidence, indent=2)
+        evidence.write("\n")
+    print(f"Bounded Compose functional witness PASS ({runtime['scope']}).", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("native", "compose"))
     parser.add_argument("--machine", required=True, choices=("x86_64", "arm64"))
     parser.add_argument("--wheelhouse", type=Path,
                         help="Compose only: already-approved compatible wheelhouse; no network acquisition")
+    parser.add_argument("--resource-limits", action="store_true",
+                        help="Compose only: run the explicit bounded function and live readback witness")
+    parser.add_argument("--report", type=Path, help="Resource limits only: new private evidence file")
     args = parser.parse_args()
     os.umask(0o077)
     environment(args.machine)
+    if args.resource_limits:
+        require(args.mode == "compose" and args.wheelhouse is not None and args.report is not None,
+                "The resource limits witness requires Compose, a wheelhouse and a new report file")
+        compose_limits(args.machine, args.wheelhouse, args.report)
+        return
+    require(args.report is None, "A report applies only to the opt-in resource limits witness")
     if args.mode == "native":
         require(args.wheelhouse is None, "Wheelhouse only applies to Compose")
         native()

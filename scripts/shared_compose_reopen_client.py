@@ -21,7 +21,21 @@ else:
     from shared_dns_witness import require
 
 
-async def client(config_file: Path, root: Path, role: str, coordinator: str) -> None:
+def bounded_work(directory: str, name: str, value: int) -> dict:
+    # This module is also injected into the existing unbounded hybrid image.
+    sys.path.append('/example')
+    from app import work as cpu_work
+    from read_limits import worker_report
+
+    root = Path(directory)
+    (root / (name + '.probe')).write_text(json.dumps(worker_report()))
+    result = work(directory, name, value)
+    result['checksum'] = cpu_work()['checksum']
+    (root / (name + '.finished')).touch()
+    return result
+
+
+async def client(config_file: Path, root: Path, role: str, coordinator: str, mode: str = '') -> None:
     config = SharedConfig(**json.loads(config_file.read_text()))
     require(role in {'holder', 'contender'}, 'Unexpected client role')
     label = 'a' if role == 'holder' else 'b'
@@ -30,10 +44,11 @@ async def client(config_file: Path, root: Path, role: str, coordinator: str) -> 
     require((config.acquire_url, config.observe_url, config.settlement_url) ==
             tuple(f'https://{IPv4Address(coordinator)}:{port}' for port in (8743, 8744, 8745)),
             'Unexpected coordinator origins')
-    await reopen(config, root, role)
+    require(mode in {'', 'bounded'}, 'Unexpected witness mode')
+    await reopen(config, root, role, bounded=mode == 'bounded')
 
 
-async def reopen(config: SharedConfig, root: Path, role: str) -> None:
+async def reopen(config: SharedConfig, root: Path, role: str, *, bounded: bool = False) -> None:
     require(role in {'holder', 'contender'}, 'Unexpected client role')
     guard = ComputeGuard(GuardConfig(max_workers=1, max_queue=1, queue_timeout=None,
                                      response_timeout=90), shared=config)
@@ -81,9 +96,11 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
             acknowledged.set()
         return joined
 
-    async def worker_job(name, value):
+    async def worker_job(name, value, *, cancel=False, contend=False):
         marker = root / (name + '.started')
-        running = asyncio.create_task(guard.run(work, str(root), name, value))
+        running = asyncio.create_task(guard.run(bounded_work if bounded else work, str(root), name, value))
+        if contend:
+            emit('submitted', job=name)
         try:
             await until(lambda: marker.exists() or running.done())
             require(marker.is_file(), 'Expected a real worker invocation')
@@ -95,14 +112,31 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
             parent_pid, start_ticks = int(stat[1]), int(stat[19])
             require(parent_pid == os.getpid() and workers.setdefault(pid, start_ticks) == start_ticks,
                     'Unexpected kernel worker identity')
-            emit('started', job=name, worker_pid=pid, worker_start_ticks=start_ticks)
-            result = await running
-            require((result['pid'], result['value']) == (pid, value), 'Unexpected worker result')
+            evidence = {'probe': json.loads((root / (name + '.probe')).read_text())} if bounded else {}
+            emit('started', job=name, worker_pid=pid, worker_start_ticks=start_ticks, **evidence)
+            if cancel:
+                await signal(name + '.cancel')
+                running.cancel()
+                try:
+                    await running
+                except asyncio.CancelledError:
+                    require(not (root / (name + '.finished')).exists(), 'Work ended before caller cancellation')
+                    emit('caller_cancelled', job=name, worker_pid=pid)
+                else:
+                    raise RuntimeError('Caller did not cancel')
+                await until(lambda: (root / (name + '.finished')).is_file())
+            else:
+                result = await running
+                require((result['pid'], result['value']) == (pid, value)
+                        and (not bounded or type(result['checksum']) is int), 'Unexpected worker result')
             if name == 'original':
                 await asyncio.wait_for(acknowledged.wait(), timeout=15)
             await until(lambda: not guard._active and not guard._waiting, seconds=15)
-            emit('result', job=name, worker_pid=pid, value=value, active=0, waiting=0,
-                 exact_ack=name == 'original' and acknowledged.is_set())
+            if cancel:
+                emit('retired', job=name, worker_pid=pid, active=0, waiting=0)
+            else:
+                emit('result', job=name, worker_pid=pid, value=value, active=0, waiting=0,
+                     exact_ack=name == 'original' and acknowledged.is_set())
         finally:
             if not running.done():
                 (root / (name + '.release')).touch()
@@ -117,6 +151,9 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
                 await worker_job('original', 11)
                 await signal('fresh.go')
                 await worker_job('fresh', 12)
+                if bounded:
+                    await signal('cancelled.go')
+                    await worker_job('cancelled', 13, cancel=True)
                 require(len(workers) == 1, 'Reopening replayed work in a different worker')
             else:
                 await signal('reject.go')
@@ -128,6 +165,9 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
                     emit('rejected', job='reject', no_worker=True)
                 else:
                     raise RuntimeError('Uncertain occupied capacity did not reject contender')
+                if bounded:
+                    await signal('contend.go')
+                    await worker_job('contend', 21, contend=True)
             await signal('close')
         require(guard.state == 'closed', 'Guard did not close')
     if role == 'contender':
@@ -137,4 +177,4 @@ async def reopen(config: SharedConfig, root: Path, role: str) -> None:
 
 
 if __name__ == '__main__':
-    asyncio.run(client(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]))
+    asyncio.run(client(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:]))

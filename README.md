@@ -10,6 +10,13 @@ The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.m
 retains those deployment profiles and adds opt-in experimental previews
 of weighted admission, estimated memory budgets and adaptive admission.
 
+The unreleased v0.7.0 candidate adds the opt-in
+[Docker Compose CPU and memory limits walkthrough](examples/shared_compose/README.md#optional-docker-cpu-and-memory-limits)
+to the private Compose example in the source distribution. The verified fixture
+uses one native Linux x86-64 host with local rootful Docker Engine, Compose,
+cgroup v2 and the CPython 3.12 example image. The override selects one CPU of
+bandwidth and a 384 MiB memory ceiling for each app and the coordinator.
+
 ## Installation
 
 Install the `v0.6.0` tagged source with pip or uv.

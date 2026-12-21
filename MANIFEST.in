@@ -26,6 +26,10 @@ include examples/django_asgi/app.py
 include examples/django_asgi/requirements.txt
 include examples/django_asgi/settings.py
 include examples/django_asgi/views.py
+include examples/flask_wsgi/README.md
+include examples/flask_wsgi/app.py
+include examples/flask_wsgi/requirements.txt
+include examples/flask_wsgi/server.py
 include examples/shared_native/README.md
 include examples/shared_native/app.py
 include examples/shared_native/provision.py

@@ -27,6 +27,10 @@ STATIC_EXAMPLES = {
     "examples/django_asgi/requirements.txt",
     "examples/django_asgi/settings.py",
     "examples/django_asgi/views.py",
+    "examples/flask_wsgi/README.md",
+    "examples/flask_wsgi/app.py",
+    "examples/flask_wsgi/requirements.txt",
+    "examples/flask_wsgi/server.py",
     "examples/shared_native/README.md",
     "examples/shared_native/app.py",
     "examples/shared_native/provision.py",
@@ -56,6 +60,7 @@ REQUIRED_DOCS = {
 DIRTY_FILES = {
     "examples/unreviewed.py",
     "examples/django_asgi/unreviewed.py",
+    "examples/flask_wsgi/unreviewed.py",
     "docs/unreviewed.md",
     "docs/design/unreviewed.md",
     *{
@@ -162,6 +167,8 @@ assert ComputeGuard().shared is None
 assert importlib.util.find_spec("httpx") is None
 assert importlib.util.find_spec("h11") is None
 assert importlib.util.find_spec("fastapi") is None
+assert importlib.util.find_spec("flask") is None
+assert importlib.util.find_spec("waitress") is None
 dist = metadata.distribution("pycompute-guard")
 print(json.dumps({
     "version": dist.version,

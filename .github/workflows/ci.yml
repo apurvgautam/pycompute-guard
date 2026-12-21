@@ -35,7 +35,7 @@ jobs:
       - name: Record environment
         run: python -c "import platform, sys, sysconfig; print(sys.version); print(platform.platform(), platform.machine()); assert platform.machine() == '${{ matrix.machine }}'; assert platform.python_implementation() == 'CPython'; assert not sysconfig.get_config_var('Py_GIL_DISABLED')"
       - name: Install development tools
-        run: python -m pip install ".[dev,fastapi]" -r examples/django_asgi/requirements.txt
+        run: python -m pip install ".[dev,fastapi]" -r examples/django_asgi/requirements.txt -r examples/flask_wsgi/requirements.txt
       - name: Record development dependencies
         run: python -m pip freeze
       - name: Type check

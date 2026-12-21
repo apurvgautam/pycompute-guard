@@ -9,9 +9,12 @@ The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.m
 retains those deployment profiles and adds opt-in experimental previews
 of weighted admission, estimated memory budgets and adaptive admission.
 
+The unpublished v0.6.0 functional candidate adds a standalone Flask WSGI
+example.
+
 ## Installation
 
-Install the `v0.5.0` tagged source with pip or uv.
+Install the published `v0.5.0` tagged source with pip or uv.
 
 ```sh
 python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
@@ -28,8 +31,8 @@ uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-
 
 These are alternative packaging tools. Installing from GitHub requires Git and
 may require network access to obtain build dependencies and optional packages;
-it does not require a PyPI account. The release also provides the retained
-wheel and source distribution identified in the publication record.
+it does not require a PyPI account. The v0.5.0 release also provides the
+retained wheel and source distribution identified in the publication record.
 
 ## Standalone usage
 
@@ -82,6 +85,15 @@ Run the [Django ASGI example](examples/django_asgi/README.md) from this
 checkout or its source distribution. It uses one standalone Guard with
 Django 5.2 and one Uvicorn application worker with ASGI lifespan enabled.
 Install the sample's pinned dependencies from its requirements file.
+
+## Flask WSGI example
+
+Run the [Flask WSGI example](examples/flask_wsgi/README.md) from this
+candidate checkout or its source distribution. The launcher serves direct
+HTTP on IPv4 loopback with Flask 3.1.3 and Waitress 3.0.2. It runs one
+application process with four request threads, one standalone Guard, one
+spawned compute worker, and one waiting slot. Install Flask and Waitress
+from the example's pinned requirements file.
 
 ## Shared admission
 

@@ -19,6 +19,12 @@ DJANGO_EXAMPLE_FILES = {
     "examples/django_asgi/settings.py",
     "examples/django_asgi/views.py",
 }
+FLASK_EXAMPLE_FILES = {
+    "examples/flask_wsgi/README.md",
+    "examples/flask_wsgi/app.py",
+    "examples/flask_wsgi/requirements.txt",
+    "examples/flask_wsgi/server.py",
+}
 
 
 def run(*args: str, cwd: Path) -> None:
@@ -60,7 +66,7 @@ def test_sdist_contents(distribution: Path) -> None:
             "src/pycompute_guard/__init__.py", "src/pycompute_guard/py.typed",
             "PKG-INFO",
         }
-        assert required | DJANGO_EXAMPLE_FILES <= names.keys()
+        assert required | DJANGO_EXAMPLE_FILES | FLASK_EXAMPLE_FILES <= names.keys()
         assert not any(name.startswith(("tests/", "benchmarks/", ".git/")) for name in names)
         assert "CHECKLIST.md" not in names
         assert "docs/release-readiness.md" not in names
@@ -251,12 +257,10 @@ else:
     )
 
 
-@pytest.mark.parametrize("suffix", ["*.whl", "*.tar.gz"])
-def test_installed_django_example(distribution: Path, tmp_path: Path, suffix: str) -> None:
-    """Run the source-distributed recipe against each installed archive."""
+def install_example(distribution: Path, tmp_path: Path, suffix: str, files: set[str]) -> Path:
     (sdist,) = distribution.glob("*.tar.gz")
     with tarfile.open(sdist, "r:gz") as archive:
-        for path in DJANGO_EXAMPLE_FILES:
+        for path in files:
             member = archive.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/{path}")
             assert member is not None
             destination = tmp_path / path
@@ -268,6 +272,13 @@ def test_installed_django_example(distribution: Path, tmp_path: Path, suffix: st
     venv.EnvBuilder(with_pip=True).create(environment)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     run(str(python), "-m", "pip", "install", "--disable-pip-version-check", str(artifact), cwd=tmp_path)
+    return python
+
+
+@pytest.mark.parametrize("suffix", ["*.whl", "*.tar.gz"])
+def test_installed_django_example(distribution: Path, tmp_path: Path, suffix: str) -> None:
+    """Run the source-distributed recipe against each installed archive."""
+    python = install_example(distribution, tmp_path, suffix, DJANGO_EXAMPLE_FILES)
     run(
         str(python), "-I", "-c",
         'from importlib.util import find_spec; import pycompute_guard; assert find_spec("django") is None',
@@ -332,6 +343,92 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+""",
+        encoding="utf-8",
+    )
+    run(str(python), "-E", "-s", str(smoke), cwd=tmp_path)
+
+
+@pytest.mark.parametrize("suffix", ["*.whl", "*.tar.gz"])
+def test_installed_flask_example(distribution: Path, tmp_path: Path, suffix: str) -> None:
+    """Run the source-distributed launcher against each installed archive."""
+    python = install_example(distribution, tmp_path, suffix, FLASK_EXAMPLE_FILES)
+    run(str(python), "-I", "-c", """
+from importlib.util import find_spec
+from pathlib import Path
+import sys
+import pycompute_guard
+
+assert Path(pycompute_guard.__file__).resolve().is_relative_to(sys.prefix)
+assert find_spec("flask") is None
+assert find_spec("waitress") is None
+""", cwd=tmp_path)
+    run(str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r",
+        "examples/flask_wsgi/requirements.txt", cwd=tmp_path)
+    run(str(python), "-m", "pip", "check", cwd=tmp_path)
+    smoke = tmp_path / "flask_smoke.py"
+    smoke.write_text(
+        """
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import redirect_stdout
+from http.client import HTTPConnection
+from importlib.metadata import version
+import json
+import multiprocessing
+from pathlib import Path
+import runpy
+import signal
+import sys
+
+import pycompute_guard
+
+
+class StartupOutput:
+    def __init__(self, ready):
+        self.ready = ready
+
+    def write(self, text):
+        if text.startswith("Serving on http://127.0.0.1:"):
+            self.ready.set_result(int(text.rsplit(":", 1)[1]))
+        return sys.__stdout__.write(text)
+
+    def flush(self):
+        sys.__stdout__.flush()
+
+
+def submit(ready):
+    conn = HTTPConnection("127.0.0.1", ready.result(timeout=20), timeout=10)
+    try:
+        conn.request("POST", "/compute", b'{"n":4}', {"Content-Type": "application/json"})
+        with conn.getresponse() as response:
+            assert response.status == 200
+            assert json.load(response) == {"result": 14}
+    finally:
+        conn.close()
+        signal.raise_signal(signal.SIGINT)
+
+
+def main():
+    assert Path(pycompute_guard.__file__).resolve().is_relative_to(sys.prefix)
+    assert version("Flask") == "3.1.3"
+    assert version("Waitress") == "3.0.2"
+    ready = Future()
+    module = "examples.flask_wsgi.server"
+    sys.argv = [module, "--port", "0"]
+    with ThreadPoolExecutor(max_workers=1) as executor, redirect_stdout(StartupOutput(ready)):
+        exchange = executor.submit(submit, ready)
+        try:
+            runpy.run_module(module, run_name="__main__", alter_sys=True)
+        except SystemExit as result:
+            assert result.code == 0
+        else:
+            raise AssertionError("Flask launcher did not exit")
+        exchange.result(timeout=20)
+    assert not multiprocessing.active_children()
+
+
+if __name__ == "__main__":
+    main()
 """,
         encoding="utf-8",
     )

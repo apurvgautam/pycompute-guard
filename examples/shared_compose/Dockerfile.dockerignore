@@ -9,6 +9,7 @@
 !examples/shared_compose/app.py
 !examples/shared_compose/observe.py
 !examples/shared_compose/verify_mounts.py
+!examples/shared_compose/read_limits.py
 **/__pycache__
 **/*.pyc
 **/*.egg-info

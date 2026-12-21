@@ -1,0 +1,8 @@
+# Optional, static per-container ceilings for the disposable numeric-IP fixture.
+services:
+  coordinator: &limits
+    cpus: 1.0
+    mem_limit: 384m
+    cgroup: private
+  app-a: *limits
+  app-b: *limits

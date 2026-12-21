@@ -48,15 +48,15 @@ class ReopenClient(Client):
         require(smoke.numeric_address is not None, 'Numeric coordinator must be provisioned first')
         self.container = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-reopen-{label}',
                                       self.service, 'python', '-u', '-c', source_command(), role,
-                                      smoke.numeric_address)
+                                      smoke.numeric_address, *(['bounded'] if smoke.resource_limits else []))
         smoke.settings(self.container, self.service)
 
 
-def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
+def verify_reopen(status, holder, contender, restart, *, domain: str, readback=None) -> dict:
     """Apply the occupied-restart checks to real guards in a provisioned topology."""
     committed = []
 
-    def snapshot(stage, active, uncertain, *, startup=False):
+    def snapshot(stage, active, uncertain, *, queued=0, startup=False):
         deadline = time.monotonic() + 20
         fields = status(check=not startup)
         while startup and fields is None and time.monotonic() < deadline:
@@ -66,7 +66,7 @@ def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
         require(fields['readiness'] == 'READY' and fields['domain_id'] == domain
                 and fields['scope'] == 'aggregate' and fields['global_limit'] == 1,
                 'Unexpected readiness, domain, scope or budget')
-        require((fields['active'], fields['queued'], fields['uncertain']) == (active, 0, uncertain),
+        require((fields['active'], fields['queued'], fields['uncertain']) == (active, queued, uncertain),
                 f'Unexpected committed counts at {stage}')
         committed.append({'stage': stage, **{key: fields[key] for key in
                           ('global_limit', 'active', 'queued', 'uncertain')}})
@@ -89,10 +89,14 @@ def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
     original = holder.expect('started', 'original')
     lane(holder.label, 1, 'GRANTED', False)
     snapshot('before_stop', 1, 0)
+    if readback:
+        readback('before_stop', holder, original)
     restart_evidence = restart()
     require(holder.alive() and contender.alive(), 'App processes did not survive coordinator reopen')
     snapshot('after_reopen', 1, 1, startup=True)
     lane(holder.label, 1, 'GRANTED', True)
+    if readback:
+        readback('after_reopen', holder, original)
 
     contender.signal('reject.go')
     require(contender.expect('rejected', 'reject')['no_worker'], 'Uncertain charge allowed contender work')
@@ -114,19 +118,70 @@ def verify_reopen(status, holder, contender, restart, *, domain: str) -> dict:
     holder.expect('result', 'fresh')
     lane(holder.label, 2, 'SETTLED', False, 'RETIRED', 'CLIENT')
     snapshot('after_fresh', 0, 0)
+    reaped = {holder.label: [original['worker_pid']], contender.label: []}
+    if readback:
+        holder.signal('cancelled.go')
+        cancelled = holder.expect('started', 'cancelled')
+        require(all(cancelled[key] == original[key] for key in ('worker_pid', 'worker_start_ticks')),
+                'Cancellation witness did not reuse the enrolled worker')
+        contender.signal('contend.go')
+        contender.expect('submitted', 'contend')
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            fields = status()
+            if fields['queued'] == 1:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError('No committed queued contender')
+        lane(holder.label, 3, 'GRANTED', False)
+        lane(contender.label, 2, 'QUEUED', False)
+        snapshot('before_caller_cancel', 1, 0, queued=1)
+        holder.signal('cancelled.cancel')
+        holder.expect('caller_cancelled', 'cancelled')
+        readback('after_caller_cancel', holder, cancelled)
+        run('docker', 'exec', contender.container, 'test', '!', '-e', '/tmp/guard-witness/contend.started')
+        lane(holder.label, 3, 'GRANTED', False)
+        lane(contender.label, 2, 'QUEUED', False)
+        snapshot('after_caller_cancel', 1, 0, queued=1)
+        holder.signal('cancelled.release')
+        holder.expect('retired', 'cancelled')
+        competing = contender.expect('started', 'contend')
+        lane(holder.label, 3, 'SETTLED', False, 'RETIRED', 'CLIENT')
+        lane(contender.label, 2, 'GRANTED', False)
+        snapshot('after_contender_grant', 1, 0)
+        readback('contender_granted', contender, competing)
+        contender.signal('contend.release')
+        contender.expect('result', 'contend')
+        lane(contender.label, 2, 'SETTLED', False, 'RETIRED', 'CLIENT')
+        snapshot('after_both_drained', 0, 0)
+        reaped[contender.label] = [competing['worker_pid']]
     for client in (holder, contender):
         client.signal('close')
         closed = client.expect('closed')
-        require(closed['reaped_workers'] == ([original['worker_pid']] if client is holder else []),
+        require(closed['reaped_workers'] == reaped[client.label],
                 'Unexpected physical worker retirement record')
         client.finish()
     return {'committed': committed, 'clients': {holder.label: holder.events, contender.label: contender.events},
             'restart': restart_evidence}
 
 
-def exercise(smoke: ComposeSmoke, parent: Path) -> dict:
+def exercise(smoke: ComposeSmoke, parent: Path, *, runtime=None) -> dict:
     smoke.provision_numeric()
     smoke.compose('config', '--quiet')
+    readback = None
+    if runtime is not None:
+        from examples.shared_compose.read_limits import check_renderings, engine_limits, inspect_worker
+
+        args = ('--profile', '*', 'config', '--format', 'json')
+        default = json.loads(run(*smoke.command(bounded=False), *args, env=smoke.env, capture=True).stdout)
+        bounded = json.loads(smoke.output(*args))
+        check_renderings(default, bounded)
+        readbacks = {}
+
+        def readback(stage, client, started):
+            readbacks[stage] = inspect_worker(client.container, started, runtime)
+
     require(not list((smoke.root / 'state').iterdir()), 'Expected a new empty protected state directory')
     smoke.compose_started = True
     bootstrap = smoke.output('run', '-d', '--no-deps', '--name', f'{smoke.project}-bootstrap', 'bootstrap')
@@ -136,6 +191,7 @@ def exercise(smoke: ComposeSmoke, parent: Path) -> dict:
     smoke.compose('up', '-d', '--no-deps', 'coordinator')
     coordinator = smoke.container('coordinator')
     smoke.settings(coordinator, 'coordinator')
+    coordinator_limits = engine_limits(smoke.inspect(coordinator)) if readback else None
     smoke.drained(startup=True)
     require(set(smoke.net()['Containers']) == {coordinator}, 'Unexpected initial network peers')
     old_started_at = smoke.state(coordinator)['StartedAt']
@@ -155,20 +211,30 @@ def exercise(smoke: ComposeSmoke, parent: Path) -> dict:
         smoke.compose('start', 'coordinator')
         require(smoke.container('coordinator') == coordinator, 'Coordinator container unexpectedly replaced')
         smoke.settings(coordinator, 'coordinator')
+        if readback:
+            require(engine_limits(smoke.inspect(coordinator)) == coordinator_limits,
+                    'Coordinator limits changed across restart')
         require(smoke.state(coordinator)['StartedAt'] != old_started_at, 'No distinct coordinator start')
         require(ledger.stat().st_dev == old_file.st_dev and ledger.stat().st_ino == old_file.st_ino,
                 'The protected ledger file changed across reopen')
         require(set(smoke.net()['Containers']) == container_ids, 'Unexpected reopened network peers')
 
     domain = json.loads((smoke.root / 'operator' / 'observe.json').read_text())['domain_id']
-    report = verify_reopen(smoke.status, a, b, restart, domain=domain)
+    report = verify_reopen(smoke.status, a, b, restart, domain=domain, readback=readback)
     smoke.drained()
     smoke.closed_slots()
+    if readback:
+        run('docker', 'rm', a.container, b.container)
     smoke.compose('stop', 'coordinator', timeout=50)
     smoke.wait_exit(coordinator, 'coordinator after normal drain')
-    return {'scope': __doc__, 'committed': report['committed'], 'clients': report['clients'],
-            'owner_stopped_and_restarted': True, 'same_ledger_file': True,
-            'internal_network': True, 'both_generations_closed': True}
+    result = {'scope': __doc__, 'committed': report['committed'], 'clients': report['clients'],
+              'owner_stopped_and_restarted': True, 'same_ledger_file': True,
+              'internal_network': True, 'both_generations_closed': True}
+    if readback:
+        result.update(scope='Static bounded Compose functional witness', runtime=runtime,
+                      default_and_opt_in_renderings_verified=True,
+                      coordinator_limits=coordinator_limits, live_readbacks=readbacks)
+    return result
 
 
 def main():

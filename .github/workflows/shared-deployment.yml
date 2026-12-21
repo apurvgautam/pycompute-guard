@@ -9,6 +9,10 @@ on:
         description: Run the authorized read-only Docker daemon FD probe on the disposable runner
         type: boolean
         default: false
+      verify_compose_limits:
+        description: Run the opt-in Compose CPU and memory readback and lifecycle witness
+        type: boolean
+        default: false
   push:
   pull_request:
 
@@ -267,6 +271,35 @@ jobs:
             }
           python scripts/shared_c10_summary.py recovery compose "$evidence/report.jsonl"
           echo 'Internal Compose operator recovery after fixture retirement PASS (noncertifying).'
+      - name: Verify opt-in Compose limits on native Linux x86-64
+        id: compose-limits
+        if: ${{ inputs.verify_compose_limits == true }}
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          umask 077
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          evidence="$(mktemp -d "$HOME/.pcg-compose-limits-evidence-XXXXXXXX")"
+          python -m scripts.shared_deployment_smoke compose --machine x86_64 \
+            --wheelhouse "$WHEELHOUSE" --resource-limits --report "$evidence/report.json"
+          python - "$evidence/report.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          report = json.loads(Path(sys.argv[1]).read_text())
+          if report["runtime"]["scope"] != "native-linux-x86_64" or not report["fixture_cleanup"]:
+              raise SystemExit("Expected native x86-64 Docker observations and completed cleanup")
+          PY
+          printf 'report=%s\n' "$evidence/report.json" >> "$GITHUB_OUTPUT"
+      - name: Retain opt-in Compose limits evidence
+        if: ${{ inputs.verify_compose_limits == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-compose-limits-${{ github.sha }}
+          path: ${{ steps.compose-limits.outputs.report }}
+          if-no-files-found: error
       - name: Exercise restricted hybrid DNS profile on both HTTPX versions
         shell: bash
         timeout-minutes: 10

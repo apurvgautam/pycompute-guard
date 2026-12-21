@@ -4,6 +4,22 @@ All notable changes are recorded here. Distributions are available from
 [GitHub Releases](https://github.com/apurvgautam/pycompute-guard/releases).
 PyPI publication is deferred.
 
+## 0.6.0 — 2026-12-21
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.6.0).
+
+- Added a [standalone Flask WSGI example](examples/flask_wsgi/README.md) for
+  direct HTTP on IPv4 loopback with Flask 3.1.3 and Waitress 3.0.2. Its launcher
+  runs one application process with four request threads, one standalone Guard,
+  one spawned compute worker, and one waiting slot. The source distribution
+  includes the example and its pinned requirements.
+
+The Flask example was verified on standard-GIL CPython 3.11–3.14 on Linux
+x86-64, macOS ARM64, and Windows x86-64. The Windows shutdown verification
+scope covers a process-local interrupt or explicit shutdown. The release
+carries forward standalone usage, the Django ASGI example, and Linux shared
+admission within their existing functional scopes.
+
 ## 0.5.0 — 2026-12-19
 
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.5.0).

@@ -3,33 +3,34 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
-[GitHub v0.5.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.5.0)
-adds a standalone Django ASGI example and includes opt-in Linux shared admission.
+[GitHub v0.6.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.6.0)
+adds a standalone Flask WSGI example. It also includes the standalone Django
+ASGI example and opt-in Linux shared admission.
 The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
 retains those deployment profiles and adds opt-in experimental previews
 of weighted admission, estimated memory budgets and adaptive admission.
 
 ## Installation
 
-Install the `v0.5.0` tagged source with pip or uv.
+Install the `v0.6.0` tagged source with pip or uv.
 
 ```sh
-python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
 # Or, in a uv-managed project:
-uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
 ```
 
 For the FastAPI adapter, request the extra when installing.
 
 ```sh
-python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
-uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.5.0'
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
 ```
 
 These are alternative packaging tools. Installing from GitHub requires Git and
 may require network access to obtain build dependencies and optional packages;
-it does not require a PyPI account. The release also provides the retained
-wheel and source distribution identified in the publication record.
+it does not require a PyPI account. The GitHub release also provides a wheel,
+source distribution, and SHA-256 checksums.
 
 ## Standalone usage
 
@@ -82,6 +83,15 @@ Run the [Django ASGI example](examples/django_asgi/README.md) from this
 checkout or its source distribution. It uses one standalone Guard with
 Django 5.2 and one Uvicorn application worker with ASGI lifespan enabled.
 Install the sample's pinned dependencies from its requirements file.
+
+## Flask WSGI example
+
+Run the [Flask WSGI example](examples/flask_wsgi/README.md) from this
+checkout or its source distribution. The launcher serves direct
+HTTP on IPv4 loopback with Flask 3.1.3 and Waitress 3.0.2. It runs one
+application process with four request threads, one standalone Guard, one
+spawned compute worker, and one waiting slot. Install Flask and Waitress
+from the example's pinned requirements file.
 
 ## Shared admission
 

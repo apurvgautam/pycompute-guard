@@ -49,6 +49,13 @@ include examples/shared_hybrid/Dockerfile.dockerignore
 include examples/shared_hybrid/provision.py
 include examples/shared_hybrid/smoke.py
 include examples/shared_hybrid/test_smoke.py
+include examples/shared_kubernetes/README.md
+include examples/shared_kubernetes/pins.json
+include examples/shared_kubernetes/render.py
+include examples/shared_kubernetes/provision.py
+include examples/shared_kubernetes/workload.py
+include examples/shared_kubernetes/Dockerfile
+include examples/shared_kubernetes/Dockerfile.dockerignore
 prune tests
 prune benchmarks
 global-exclude *.py[cod] .DS_Store

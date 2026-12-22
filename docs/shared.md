@@ -30,6 +30,12 @@ real deployment. Keep fixture data outside the checkout and build context.
 The library services do not require Docker daemon access or privileged
 process control; the Compose/hybrid fixture operators use Docker separately.
 
+The [Kubernetes offline example](../examples/shared_kubernetes/README.md)
+renders a disposable single-node fixture for review. It is separate from
+the deployed profiles above. The walkthrough uses synthetic inputs and
+writes local templates. A live trial needs its own approval and independent
+evidence for networking, storage and worker retirement.
+
 For an actual deployment, independently establish exclusive domain ownership,
 storage durability, workload containment, parent resource constraints,
 credential isolation and intended network exposure. Give each restricted

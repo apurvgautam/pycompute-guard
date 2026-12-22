@@ -1,0 +1,20 @@
+{
+  "status": "offline-review-only",
+  "platform": "linux/arm64",
+  "kind": "v0.33.0",
+  "provider": "docker",
+  "node_image": "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5",
+  "kubectl": "v1.37.4",
+  "calico": "v3.33.1",
+  "pod_cidr": "10.244.0.0/16",
+  "service_cidr": "10.96.0.0/16",
+  "fixture_base": "CPython 3.12 slim",
+  "placeholder_image": "example.invalid/pcg/fixture@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "unresolved": [
+    "Publisher checksums, advisory review and patch suitability",
+    "Calico manifest, rendered pool, privileged effects and all infrastructure images",
+    "Base and fixture image indexes and selected architecture digests for every image",
+    "Candidate commit, tree, wheel, dependency hashes and installed provenance",
+    "Kernel, storage tools, runtime, observers and live admission and audit configuration"
+  ]
+}

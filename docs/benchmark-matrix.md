@@ -53,6 +53,46 @@ For a plan-format dry run using the existing calibration **smoke** artifacts add
 `--calibration-smoke`. That permits smoke artifacts explicitly, and leaves all
 ordinary/soak recipes planned or blocked; it does not qualify reference R.
 
+## Freeze one native reference block for review
+
+From a clean candidate checkout, in the original strict rate-calibration
+runtime and affinity, use the original non-smoke native/primary evidence.
+
+```sh
+python -m benchmarks.reference_block \
+  --plan /evidence/host-a-native-primary-plan \
+  --workloads /evidence/host-a-workloads/workloads.json \
+  --rates /evidence/host-a-native-primary-rates/rates.json \
+  --output /evidence/host-a-native-primary-block
+```
+
+This command reconstructs all 210 rows and freezes only
+`primary-H-0.7R-rep-01`. It checks both calibration producers, preserves the
+preregistered 1.0R plan and generates one canonical trace at 0.7R with the
+selected row's seed, duration and four-mode order. All four run descriptors
+are `BLOCKED_NOT_RUN`. Host controls, generator isolation, real timing and
+reference acceptance still require independent evidence. Runtime checks use
+Git and Python's local platform discovery, which may invoke fixed system
+probes. The materializer starts no benchmark roles.
+
+Use original input trees and an existing output parent under trusted
+ownership. Keep them and the checkout stable throughout materialization.
+Use a fresh private output directory outside the inputs and matrix trial tree.
+The command publishes the unchanged plan and plan index, calibration byte
+snapshots, trace, block descriptor and final `sha256.json`. Keep the original
+full indexed calibration trees and retain the printed index digest separately.
+Preserve any interrupted directory as incomplete evidence and use a fresh
+destination for a new materialization.
+
+`benchmarks.reference_witness.validate_attempt` replays synthetic lifecycle
+records for this block. Its inputs bind `block.json` by digest, use the mode
+order from `runs` and take the duration from the verified plan row. The
+caller supplies independent trial, role and proof pins and a synthetic clock.
+After four cleanly sealed positions it returns `RECORDED_PENDING_REVIEW`.
+The [in-memory fixtures](../tests/test_benchmark_reference_witness.py) show
+the required inputs. Live launch, observation and acceptance require a
+supervisor and separate evidence.
+
 ## Finite block schedule
 
 Each block is one HTTP runner invocation containing all four modes: unmanaged

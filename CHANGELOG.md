@@ -4,7 +4,9 @@ All notable changes are recorded here. Distributions are available from
 [GitHub Releases](https://github.com/apurvgautam/pycompute-guard/releases).
 PyPI publication is deferred.
 
-## 0.7.0 — Unreleased
+## 0.7.0 — 2026-12-22
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.7.0).
 
 - Added an opt-in [Docker Compose CPU and memory limits walkthrough](examples/shared_compose/README.md#optional-docker-cpu-and-memory-limits)
   for the existing private example. The source distribution includes the

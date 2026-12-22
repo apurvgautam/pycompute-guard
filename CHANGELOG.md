@@ -4,6 +4,25 @@ All notable changes are recorded here. Distributions are available from
 [GitHub Releases](https://github.com/apurvgautam/pycompute-guard/releases).
 PyPI publication is deferred.
 
+## 0.7.0 — 2026-12-22
+
+[GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.7.0).
+
+- Added an opt-in [Docker Compose CPU and memory limits walkthrough](examples/shared_compose/README.md#optional-docker-cpu-and-memory-limits)
+  for the existing private example. The source distribution includes the
+  Compose override and operator readback tool. The override selects one CPU
+  of bandwidth and a 384 MiB memory ceiling for each app and the coordinator.
+  Each app uses one worker, and the coordinator uses an explicit shared grant
+  budget of one.
+
+The verified example scope is one native Linux x86-64 host with local rootful
+Docker Engine, Compose, cgroup v2 and the CPython 3.12 example image. The native
+verification observed Engine and live worker kernel controls, retained grants
+during caller cancellation and an occupied coordinator restart, recovery and
+cleanup. The package's finite CPU quota observation remains diagnostic when
+quota applicability is unknown. Existing standalone, Django ASGI, Flask WSGI
+and Linux shared admission scopes carry forward.
+
 ## 0.6.0 — 2026-12-21
 
 [GitHub release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.6.0).

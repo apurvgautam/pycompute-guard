@@ -3,28 +3,37 @@
 pycompute-guard provides bounded admission of CPU-bound work for asyncio
 applications using spawned worker processes. The core guard and resource
 inspection CLI are implemented, along with an optional FastAPI adapter. The
-[GitHub v0.6.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.6.0)
-adds a standalone Flask WSGI example. It also includes the standalone Django
-ASGI example and opt-in Linux shared admission.
+[GitHub v0.7.0 release](https://github.com/apurvgautam/pycompute-guard/releases/tag/v0.7.0)
+adds the opt-in
+[Docker Compose CPU and memory limits walkthrough](examples/shared_compose/README.md#optional-docker-cpu-and-memory-limits)
+to the private Compose example in the source distribution. The release also
+includes the standalone Flask WSGI and Django ASGI examples and opt-in Linux
+shared admission.
+
+The verified Compose fixture uses one native Linux x86-64 host with local
+rootful Docker Engine, Compose, cgroup v2 and the CPython 3.12 example image.
+The override selects one CPU of bandwidth and a 384 MiB memory ceiling for
+each app and the coordinator.
+
 The [v0.3.0 functional release scope](docs/design/10-advanced-resource-sharing.md#p3-r--v030-functional-release-acceptance)
-retains those deployment profiles and adds opt-in experimental previews
-of weighted admission, estimated memory budgets and adaptive admission.
+describes the opt-in experimental previews of weighted admission, estimated
+memory budgets and adaptive admission.
 
 ## Installation
 
-Install the `v0.6.0` tagged source with pip or uv.
+Install the `v0.7.0` tagged source with pip or uv.
 
 ```sh
-python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
+python -m pip install 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.7.0'
 # Or, in a uv-managed project:
-uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
+uv add 'pycompute-guard @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.7.0'
 ```
 
 For the FastAPI adapter, request the extra when installing.
 
 ```sh
-python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
-uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.6.0'
+python -m pip install 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.7.0'
+uv add 'pycompute-guard[fastapi] @ git+https://github.com/apurvgautam/pycompute-guard.git@v0.7.0'
 ```
 
 These are alternative packaging tools. Installing from GitHub requires Git and

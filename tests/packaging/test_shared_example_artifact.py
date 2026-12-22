@@ -50,6 +50,13 @@ STATIC_EXAMPLES = {
     "examples/shared_hybrid/provision.py",
     "examples/shared_hybrid/smoke.py",
     "examples/shared_hybrid/test_smoke.py",
+    "examples/shared_kubernetes/README.md",
+    "examples/shared_kubernetes/pins.json",
+    "examples/shared_kubernetes/render.py",
+    "examples/shared_kubernetes/provision.py",
+    "examples/shared_kubernetes/workload.py",
+    "examples/shared_kubernetes/Dockerfile",
+    "examples/shared_kubernetes/Dockerfile.dockerignore",
 }
 REQUIRED_DOCS = {
     "docs/shared.md",
@@ -65,9 +72,15 @@ DIRTY_FILES = {
     "examples/flask_wsgi/unreviewed.py",
     "docs/unreviewed.md",
     "docs/design/unreviewed.md",
+    "examples/shared_kubernetes/kubeconfig",
+    "examples/shared_kubernetes/rendered/bundle.json",
+    "examples/shared_kubernetes/evidence/report.json",
+    "examples/shared_kubernetes/wheelhouse/private.whl",
+    "examples/shared_kubernetes/fixture/state/owner.lock",
+    "scripts/shared_kubernetes_evidence.py",
     *{
         f"examples/shared_{topology}/{name}"
-        for topology in ("native", "compose", "hybrid")
+        for topology in ("native", "compose", "hybrid", "kubernetes")
         for name in (
             "unreviewed.py", "unreviewed.md", ".env", "server.key",
             "fixture/config.json", "fixture/ca.pem", "fixture/slot.token",
@@ -127,7 +140,7 @@ def test_exact_example_sdist_allowlist(artifacts: Path) -> None:
         assert {name for name in names if name.startswith("examples/")} == STATIC_EXAMPLES
         assert REQUIRED_DOCS <= names.keys()
         assert DIRTY_FILES.isdisjoint(names)
-        assert not any(name.startswith(("tests/", "benchmarks/")) for name in names)
+        assert not any(name.startswith(("tests/", "benchmarks/", "scripts/")) for name in names)
         assert all(member.isfile() for member in names.values())
         for name in STATIC_EXAMPLES | REQUIRED_DOCS:
             file = archive.extractfile(names[name])
@@ -139,11 +152,30 @@ def test_exact_example_sdist_allowlist(artifacts: Path) -> None:
             assert SYNTHETIC_MARKER not in file.read()
 
 
+def test_offline_kubernetes_render_from_sdist(artifacts: Path, tmp_path: Path) -> None:
+    (artifact,) = artifacts.glob("*.tar.gz")
+    example = tmp_path / "fixture"
+    example.mkdir()
+    with tarfile.open(artifact, "r:gz") as archive:
+        for name in ("render.py", "pins.json"):
+            member = archive.extractfile(
+                f"{artifact.name.removesuffix('.tar.gz')}/examples/shared_kubernetes/{name}"
+            )
+            assert member is not None
+            (example / name).write_bytes(member.read())
+
+    output = json.loads(run(sys.executable, "-I", str(example / "render.py"), cwd=tmp_path))
+    assert output["review_only"] is True
+    assert "kind" not in output
+    assert output["phases"]
+    assert sorted(path.name for path in example.iterdir()) == ["pins.json", "render.py"]
+
+
 def test_sdist_built_wheel_clean_metadata(artifacts: Path, tmp_path: Path) -> None:
     (wheel,) = artifacts.glob("*.whl")
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        assert not any(name.startswith(("docs/", "examples/", "tests/", "benchmarks/"))
+        assert not any(name.startswith(("docs/", "examples/", "tests/", "benchmarks/", "scripts/"))
                        for name in names)
         (metadata_name,) = [name for name in names if name.endswith(".dist-info/METADATA")]
         metadata = BytesParser().parsebytes(archive.read(metadata_name))

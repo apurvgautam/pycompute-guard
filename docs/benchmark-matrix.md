@@ -93,6 +93,28 @@ The [in-memory fixtures](../tests/test_benchmark_reference_witness.py) show
 the required inputs. Live launch, observation and acceptance require a
 supervisor and separate evidence.
 
+### Bind a sealed block to synthetic replay
+
+`benchmarks.reference_supervision.replay_sealed_attempt` accepts the final
+index and its 13 files as bytes in memory, a canonical v1 operator request,
+and a canonical v1 bundle of four expected trials. Retain the reviewed
+request and trial bundle digests, candidate, attempt ID and boot ID
+independently. Pin the output of strict materialization and review the
+environment, calibration, scope, observation, ownership and cleanup evidence
+before retaining the request digest. The nine calibration snapshots omit the
+raw samples and calls needed for strict reconstruction.
+
+The adapter checks the sealed bytes and derives the four mode positions and
+measurement duration from the selected row. It checks role inventory pins,
+trial digests, and setup, drain, teardown, verification and overall timing
+limits before passing the synthetic witness records to replay. Binding failures
+return `BLOCKED` with zero seals and unknown cleanup. Replay can reach
+`RECORDED_PENDING_REVIEW`. The stored evidence digests and storage budgets
+remain inputs for the operator's review. Live supervision requires separate
+evidence for ownership, observed cleanup and attempt reuse, and separate
+authorization. The [supervision fixtures](../tests/test_benchmark_reference_supervision.py)
+demonstrate the request and trial format using the frozen 1,429-second row.
+
 ## Finite block schedule
 
 Each block is one HTTP runner invocation containing all four modes: unmanaged
